@@ -267,6 +267,11 @@ def compute_fundamentals(company_facts, current_price=None, as_of=None, splits=N
     def instant(concepts):
         return instant_series(pick_concept(us_gaap, concepts, ['USD'], as_of) or [], as_of=as_of)
 
+    # The cover-page share count goes through the same staleness check:
+    # some multi-class filers stopped tagging it (BRK's latest is from 2011,
+    # in Class A units), and a years-old count priced at today's B-share
+    # price gave a P/E of 0.007. Without a current count, market ratios are
+    # left to the market data provider.
     series = _drop_stale({
         'revenue': duration(REVENUE_CONCEPTS),
         'net_income': duration(NET_INCOME_CONCEPTS),
@@ -274,12 +279,13 @@ def compute_fundamentals(company_facts, current_price=None, as_of=None, splits=N
         'equity': instant(EQUITY_CONCEPTS),
         'current_assets': instant(CURRENT_ASSETS_CONCEPTS),
         'current_liabilities': instant(CURRENT_LIABILITIES_CONCEPTS),
+        'shares': instant_series(
+            pick_concept(dei, ['EntityCommonStockSharesOutstanding'], ['shares'], as_of) or [], as_of=as_of),
     })
     revenue, net_income, ocf = series['revenue'], series['net_income'], series['ocf']
     equity = series['equity']
     current_assets, current_liabilities = series['current_assets'], series['current_liabilities']
-    shares = instant_series(
-        pick_concept(dei, ['EntityCommonStockSharesOutstanding'], ['shares'], as_of) or [], as_of=as_of)
+    shares = series['shares']
 
     ttm_revenue = ttm_sum(revenue)
     ttm_income = ttm_sum(net_income)

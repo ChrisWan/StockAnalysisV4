@@ -164,6 +164,29 @@ class XbrlComputationTests(unittest.TestCase):
         self.assertAlmostEqual(metrics['market_cap'], 4500.0)
         self.assertAlmostEqual(metrics['pe_ratio'], 4500.0 / 51.7, places=4)
 
+    def test_stale_share_count_skips_market_ratios(self):
+        # BRK: the cover-page share count was last tagged in 2011 (Class A
+        # units); pricing it at today's B-share price gave a P/E of 0.007.
+        facts = build_company_facts()
+        facts['facts']['dei']['EntityCommonStockSharesOutstanding'] = {'units': {'shares': [
+            _i('2011-04-29', 941_481.0)]}}
+
+        metrics = edgar_provider.compute_fundamentals(facts, current_price=582.0)
+
+        for key in ('market_cap', 'pe_ratio', 'price_to_sales', 'price_to_book', 'shares_outstanding'):
+            self.assertNotIn(key, metrics)
+        self.assertAlmostEqual(metrics['profit_margin'], 51.7 / 517.0, places=6)
+
+    def test_share_count_dated_after_latest_quarter_is_current(self):
+        # Cover pages date the count weeks after the period end; that's current, not stale.
+        facts = build_company_facts()
+        facts['facts']['dei']['EntityCommonStockSharesOutstanding'] = {'units': {'shares': [
+            _i('2026-04-24', 1000.0)]}}
+
+        metrics = edgar_provider.compute_fundamentals(facts, current_price=100.0)
+
+        self.assertAlmostEqual(metrics['market_cap'], 100_000.0)
+
     def test_split_factor_ignores_splits_on_or_before_share_count_date(self):
         splits = [(date(2026, 3, 20), 1.5), (date(2026, 7, 17), 2.0)]
 
