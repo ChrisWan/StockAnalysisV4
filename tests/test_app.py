@@ -703,6 +703,32 @@ class StockAnalysisTests(unittest.TestCase):
         self.assertEqual(remove_response.status_code, 200)
         self.assertIsNone(holdings_module.get_holding('AAPL'))
 
+    def test_ibkr_sync_route_previews_by_default(self):
+        preview = {'applied': False, 'add': [{'symbol': 'APP'}], 'update': [], 'unchanged': [],
+                   'missing': [], 'removed': [], 'skipped': []}
+        with mock.patch.object(stock_app, 'sync_holdings_from_ibkr', return_value=preview) as sync_mock:
+            response = self.client.post('/api/holdings/ibkr-sync', json={})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()['add'], [{'symbol': 'APP'}])
+        sync_mock.assert_called_once_with(apply=False, remove_missing=False)
+
+    def test_ibkr_sync_route_passes_apply_and_remove_missing(self):
+        result = {'applied': True, 'add': [], 'update': [], 'unchanged': [],
+                  'missing': ['ULTA'], 'removed': ['ULTA'], 'skipped': []}
+        with mock.patch.object(stock_app, 'sync_holdings_from_ibkr', return_value=result) as sync_mock:
+            self.client.post('/api/holdings/ibkr-sync', json={'apply': True, 'remove_missing': True})
+
+        sync_mock.assert_called_once_with(apply=True, remove_missing=True)
+
+    def test_ibkr_sync_route_reports_connection_failure(self):
+        error = stock_app.IBKRConnectionError('Could not connect to TWS / IB Gateway at 127.0.0.1:7496')
+        with mock.patch.object(stock_app, 'sync_holdings_from_ibkr', side_effect=error):
+            response = self.client.post('/api/holdings/ibkr-sync', json={})
+
+        self.assertEqual(response.status_code, 502)
+        self.assertIn('127.0.0.1:7496', response.get_json()['error'])
+
     def test_holdings_performance_route_with_no_holdings_needs_no_mocking(self):
         # compute_holdings_performance() short-circuits before touching the
         # provider when there are no eligible holdings, so this exercises the

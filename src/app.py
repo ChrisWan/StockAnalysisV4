@@ -33,6 +33,7 @@ from indicators import (
 )
 from history import detect_rating_change, get_recommendation_history, record_recommendation
 from holdings import get_holdings, remove_holding, upsert_holding
+from ibkr_portfolio import IBKRConnectionError, sync_holdings_from_ibkr
 from performance import compute_holdings_performance
 from portfolio import get_portfolio_stocks, load_portfolio, save_portfolio
 from scoring import build_recommendation_scorecard, calculate_fundamental_analysis
@@ -566,6 +567,27 @@ def remove_holding_route():
         return jsonify({'error': 'Holding not found'}), 404
 
     return jsonify({'message': f'Successfully updated {symbol} in holdings'})
+
+
+@app.route('/api/holdings/ibkr-sync', methods=['POST'])
+def ibkr_sync_route():
+    """Preview (apply=false, default) or apply a sync of IBKR positions into Holdings"""
+    data = request.get_json(silent=True) or {}
+    apply = bool(data.get('apply', False))
+    remove_missing = bool(data.get('remove_missing', False))
+
+    try:
+        result = sync_holdings_from_ibkr(apply=apply, remove_missing=remove_missing)
+    except IBKRConnectionError as error:
+        return jsonify({'error': str(error)}), 502
+    except Exception as error:
+        LOGGER.exception("IBKR holdings sync failed")
+        return jsonify({'error': f'IBKR sync failed: {error}'}), 502
+
+    if apply:
+        for position in result['add'] + result['update']:
+            _clear_stock_caches(position['symbol'])
+    return jsonify(result)
 
 
 @app.route('/api/holdings/performance', methods=['GET'])

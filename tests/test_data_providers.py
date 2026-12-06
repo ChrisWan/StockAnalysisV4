@@ -1,4 +1,5 @@
 import math
+import os
 import unittest
 from datetime import date
 from unittest import mock
@@ -116,6 +117,26 @@ class YahooPriceHistoryAdjustmentTests(unittest.TestCase):
             splits = data_providers.YahooFinanceProvider().get_splits('SNEX')
 
         self.assertEqual(splits, [(date(2026, 3, 20), 1.5), (date(2026, 7, 17), 1.5)])
+
+
+class ProviderFactoryTests(unittest.TestCase):
+    def test_yahoo_choice_returns_yahoo_provider(self):
+        with mock.patch.dict(os.environ, {'DATA_PROVIDER': 'yahoo'}):
+            provider = data_providers.build_provider_from_env()
+        self.assertIsInstance(provider, data_providers.YahooFinanceProvider)
+
+    def test_auto_choice_returns_edgar_yahoo_composite(self):
+        import edgar_provider
+        with mock.patch.dict(os.environ, {'DATA_PROVIDER': 'auto'}):
+            provider = data_providers.build_provider_from_env()
+        self.assertIsInstance(provider, data_providers.CompositeProvider)
+        self.assertIsInstance(provider.edgar, edgar_provider.EdgarFundamentalsProvider)
+        self.assertIsInstance(provider.market, data_providers.YahooFinanceProvider)
+
+    def test_removed_ibkr_choice_falls_back_to_default(self):
+        with mock.patch.dict(os.environ, {'DATA_PROVIDER': 'ibkr+yahoo'}):
+            provider = data_providers.build_provider_from_env()
+        self.assertIsInstance(provider, data_providers.CompositeProvider)
 
 
 if __name__ == '__main__':

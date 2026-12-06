@@ -9,7 +9,7 @@ use it. This file exists to save you from re-discovering things the hard way.
 ```bash
 uv sync                              # installs deps + pins Python 3.13 (see .python-version)
 uv run python src/app.py             # or: uv run --env-file .env python src/app.py
-uv run pytest                        # 167 tests, ~1s, no network calls
+uv run pytest                        # 175 tests, ~2s, no network calls
 ```
 
 Application source is under `src/`; `templates/`, `tests/`, and generated
@@ -27,8 +27,9 @@ rm -f analysis.db portfolio.json
 
 Flask routes in `src/app.py` orchestrate an in-memory fetch/cache layer, then
 delegate to single-purpose modules: `data_providers.py` (the `DataProvider`
-interface + Yahoo/EDGAR/IBKR implementations + `CompositeProvider`/
-`FallbackProvider` composition), `indicators.py` (technical signals),
+interface + Yahoo/EDGAR implementations + `CompositeProvider`
+composition), `ibkr_portfolio.py` (read-only IBKR position import into
+Holdings - not a data provider), `indicators.py` (technical signals),
 `scoring.py` (fundamental analysis + recommendation scorecard),
 `benchmarks.py` (sector medians), `backtest.py` (historical replay, reuses
 scoring/indicators unmodified), `history.py`/`holdings.py`/`db.py` (SQLite
@@ -192,6 +193,17 @@ static/curl check (see Trap #3). This exact mistake happened once already
 (a new panel's fetch call silently never fired because of it) and was only
 caught by checking `page.on("console", ...)` output during Playwright
 verification.
+
+**14. `ibkr_portfolio.py` connects with `readonly=True` hard-coded, on
+purpose** - this app must never be able to place or modify orders, so don't
+make it configurable. It opens a fresh connection per sync
+(`asyncio.run`) instead of a long-lived connection thread; syncs are rare
+and user-triggered. ib_async waits out the full connect timeout even when
+the port is refused, so tests of the failure path must shrink
+`CONNECT_TIMEOUT_SECONDS`. Non-USD positions map to Yahoo suffixes only via
+the explicit `EXCHANGE_SUFFIX_MAP`; unknown exchanges are reported as
+skipped rather than guessed (e.g. LSE is left out because Yahoo's `.L`
+quotes are in pence while IBKR's cost is in pounds).
 
 ## Conventions to follow
 

@@ -29,6 +29,7 @@ with `bash -l reports/tmp/<name>.sh`.
 | `backtest SYM --start YYYY-MM-DD --end YYYY-MM-DD [--profile P]` | Win rate / avg forward return per label, follow-signal vs buy-and-hold |
 | `watchlist` | The user's watchlist (`portfolio.json`) and holdings (`analysis.db`) |
 | `profiles` | Available scoring profiles and weights |
+| `sync-holdings [--apply [--remove-missing]]` | Reads positions from TWS / IB Gateway (read-only) and shows what would change in holdings. Needs TWS running and logged in. Only pass `--apply` when the user asks to update their holdings |
 
 - By default `score`/`backtest` use a throwaway DB so screening doesn't pollute
   the UI's rating history. Pass `--record` only for watchlist/holdings symbols

@@ -290,7 +290,7 @@ class YahooProviderPutOptionsTests(unittest.TestCase):
         self.assertEqual(candidates, [])
 
 
-class CompositeAndFallbackEarningsDelegationTests(unittest.TestCase):
+class CompositeEarningsDelegationTests(unittest.TestCase):
     def test_composite_provider_delegates_to_market(self):
         market = mock.Mock()
         market.get_earnings_calendar.return_value = {'next_earnings_date': '2026-08-13'}
@@ -301,18 +301,6 @@ class CompositeAndFallbackEarningsDelegationTests(unittest.TestCase):
 
         self.assertEqual(result['next_earnings_date'], '2026-08-13')
         market.get_earnings_calendar.assert_called_once_with('AAPL')
-
-    def test_fallback_provider_falls_back_when_primary_lacks_method(self):
-        primary = mock.Mock(spec=['name'])  # no get_earnings_calendar attribute
-        primary.name = 'ibkr'
-        secondary = mock.Mock()
-        secondary.name = 'yahoo'
-        secondary.get_earnings_calendar.return_value = {'next_earnings_date': '2026-08-13'}
-        provider = data_providers.FallbackProvider(primary, secondary)
-
-        result = provider.get_earnings_calendar('AAPL')
-
-        self.assertEqual(result['next_earnings_date'], '2026-08-13')
 
     def test_composite_provider_delegates_put_options_to_market(self):
         market = mock.Mock()

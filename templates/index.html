@@ -1154,6 +1154,18 @@
                                         </div>
                                         <div id="holdingsActionFeedback" class="management-inline-status"></div>
                                     </div>
+
+                                    <div class="management-action-card">
+                                        <div class="hero-kicker mb-2">Interactive Brokers</div>
+                                        <h6 class="mb-2">Sync from your IBKR account</h6>
+                                        <p class="section-caption">Reads your stock positions from a running TWS / IB Gateway over a read-only connection. You review the changes before anything is saved.</p>
+                                        <div class="management-action-row">
+                                            <button class="btn btn-outline-primary" id="ibkrSyncBtn" onclick="previewIbkrSync()">
+                                                <i class="fas fa-plug"></i> Sync from IBKR
+                                            </button>
+                                        </div>
+                                        <div id="ibkrSyncPreview" class="management-inline-status"></div>
+                                    </div>
                                 </div>
                             </div>
                         </div>
@@ -2382,6 +2394,107 @@
             .catch(error => {
                 console.error('Error removing holding:', error);
                 setHoldingsFeedback('danger', error.message);
+            });
+        };
+
+        // IBKR holdings sync
+        function formatSyncCost(value, currency) {
+            return `${Number(value).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency || ''}`.trim();
+        }
+
+        function renderIbkrSyncPreview(data) {
+            const container = document.getElementById('ibkrSyncPreview');
+            const changes = data.add.length + data.update.length;
+            let html = '<div class="alert alert-light border mb-0" style="font-size: 13px;">';
+
+            if (changes) {
+                html += '<table class="table table-sm mb-2"><thead><tr><th></th><th>Symbol</th><th>Shares</th><th>Avg cost</th></tr></thead><tbody>';
+                data.add.forEach(p => {
+                    html += `<tr><td><span class="badge bg-success">new</span></td><td><strong>${p.symbol}</strong></td>` +
+                            `<td>${p.shares}</td><td>${formatSyncCost(p.cost_basis_per_share, p.currency)}</td></tr>`;
+                });
+                data.update.forEach(p => {
+                    html += `<tr><td><span class="badge bg-primary">update</span></td><td><strong>${p.symbol}</strong></td>` +
+                            `<td>${p.previous_shares} &rarr; ${p.shares}</td>` +
+                            `<td>${formatSyncCost(p.previous_cost_basis_per_share, '')} &rarr; ${formatSyncCost(p.cost_basis_per_share, p.currency)}</td></tr>`;
+                });
+                html += '</tbody></table>';
+            } else {
+                html += '<div class="mb-2">Holdings already match your IBKR positions.</div>';
+            }
+
+            if (data.unchanged.length) {
+                html += `<div class="text-muted mb-1">Unchanged: ${data.unchanged.join(', ')}</div>`;
+            }
+            if (data.skipped.length) {
+                const skippedText = data.skipped.map(s => `${s.contract} (${s.reason})`).join('; ');
+                html += `<div class="text-muted mb-1">Not imported: ${skippedText}</div>`;
+            }
+            if (data.missing.length) {
+                html += `<div class="form-check mb-1"><input class="form-check-input" type="checkbox" id="ibkrRemoveMissing">` +
+                        `<label class="form-check-label" for="ibkrRemoveMissing">Also remove holdings IBKR doesn't report: ${data.missing.join(', ')}</label></div>`;
+            }
+            if (changes || data.missing.length) {
+                html += '<div class="d-flex gap-2 mt-2">' +
+                        '<button class="btn btn-success btn-sm" id="ibkrApplyBtn" onclick="applyIbkrSync()"><i class="fas fa-check"></i> Apply</button>' +
+                        '<button class="btn btn-outline-secondary btn-sm" onclick="cancelIbkrSync()">Cancel</button></div>';
+            }
+            html += '</div>';
+            container.innerHTML = html;
+        }
+
+        window.previewIbkrSync = function() {
+            const button = document.getElementById('ibkrSyncBtn');
+            const container = document.getElementById('ibkrSyncPreview');
+            button.disabled = true;
+            button.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Reading positions...';
+            container.innerHTML = '';
+
+            fetchJson('/api/holdings/ibkr-sync', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ apply: false })
+            })
+            .then(renderIbkrSyncPreview)
+            .catch(error => {
+                console.error('Error reading IBKR positions:', error);
+                renderInlineMessage(container, 'danger', error.message);
+            })
+            .finally(() => {
+                button.disabled = false;
+                button.innerHTML = '<i class="fas fa-plug"></i> Sync from IBKR';
+            });
+        };
+
+        window.cancelIbkrSync = function() {
+            document.getElementById('ibkrSyncPreview').innerHTML = '';
+        };
+
+        window.applyIbkrSync = function() {
+            const removeBox = document.getElementById('ibkrRemoveMissing');
+            const container = document.getElementById('ibkrSyncPreview');
+            const applyBtn = document.getElementById('ibkrApplyBtn');
+            if (applyBtn) {
+                applyBtn.disabled = true;
+                applyBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Applying...';
+            }
+
+            fetchJson('/api/holdings/ibkr-sync', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ apply: true, remove_missing: Boolean(removeBox && removeBox.checked) })
+            })
+            .then(data => {
+                const parts = [`${data.add.length} added`, `${data.update.length} updated`];
+                if (data.removed.length) {
+                    parts.push(`${data.removed.length} removed`);
+                }
+                renderInlineMessage(container, 'success', `Synced from IBKR: ${parts.join(', ')}.`);
+                loadHoldings();
+            })
+            .catch(error => {
+                console.error('Error applying IBKR sync:', error);
+                renderInlineMessage(container, 'danger', error.message);
             });
         };
 

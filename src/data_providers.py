@@ -469,50 +469,6 @@ class YahooFinanceProvider:
             return {}
 
 
-class FallbackProvider:
-    """Try a primary provider, fall back to a secondary one per call.
-
-    Used to prefer Interactive Brokers when TWS/Gateway is running while
-    keeping Yahoo Finance as an automatic fallback when it is not.
-    """
-
-    def __init__(self, primary: DataProvider, secondary: DataProvider):
-        self.primary = primary
-        self.secondary = secondary
-        self.name = f'{primary.name}+{secondary.name}'
-
-    def _call(self, method_name, *args, **kwargs):
-        try:
-            return getattr(self.primary, method_name)(*args, **kwargs)
-        except Exception as error:
-            LOGGER.warning(
-                "%s.%s failed (%s); falling back to %s",
-                self.primary.name, method_name, error, self.secondary.name,
-            )
-            return getattr(self.secondary, method_name)(*args, **kwargs)
-
-    def get_price_history(self, symbol, days=300):
-        return self._call('get_price_history', symbol, days=days)
-
-    def get_fundamentals(self, symbol):
-        return self._call('get_fundamentals', symbol)
-
-    def get_splits(self, symbol):
-        return self._call('get_splits', symbol)
-
-    def get_benchmark_metrics(self, symbol):
-        return self._call('get_benchmark_metrics', symbol)
-
-    def lookup_symbol(self, symbol):
-        return self._call('lookup_symbol', symbol)
-
-    def get_earnings_calendar(self, symbol):
-        return self._call('get_earnings_calendar', symbol)
-
-    def get_put_options(self, symbol, current_price=None):
-        return self._call('get_put_options', symbol, current_price=current_price)
-
-
 class CompositeProvider:
     """Yahoo for market data, SEC EDGAR overlaid for validated fundamentals.
 
@@ -578,8 +534,6 @@ def build_provider_from_env() -> DataProvider:
     - 'auto' / 'edgar' (default) : SEC EDGAR validated fundamentals overlaid
                                    on Yahoo market data
     - 'yahoo'                    : Yahoo Finance only
-    - 'ibkr'                     : Interactive Brokers only (TWS must run)
-    - 'ibkr+yahoo'               : IBKR preferred with Yahoo fallback
     """
     import os
 
@@ -589,20 +543,8 @@ def build_provider_from_env() -> DataProvider:
     if choice == 'yahoo':
         return yahoo
 
-    if choice in ('ibkr', 'ibkr+yahoo'):
-        try:
-            from ibkr_provider import IBKRProvider
-        except ImportError:
-            raise RuntimeError(
-                f"DATA_PROVIDER={choice} requires the ib_async package (pip install ib_async)")
-
-        ibkr = IBKRProvider(
-            host=os.getenv('IBKR_HOST', '127.0.0.1'),
-            port=int(os.getenv('IBKR_PORT', '7497')),
-            client_id=int(os.getenv('IBKR_CLIENT_ID', '11')),
-            readonly=True,
-        )
-        return ibkr if choice == 'ibkr' else FallbackProvider(ibkr, yahoo)
+    if choice not in ('auto', 'edgar'):
+        LOGGER.warning("Unknown DATA_PROVIDER=%r; using the default EDGAR + Yahoo provider", choice)
 
     # 'auto' / 'edgar'
     from edgar_provider import EdgarFundamentalsProvider

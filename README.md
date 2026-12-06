@@ -27,7 +27,7 @@ Stock AnalysisV4/
 │   ├── config.py            # Paths, cache limits, scoring weights/profiles, backtest defaults
 │   ├── data_providers.py    # DataProvider interface, Yahoo provider (incl. put options), composition + selection
 │   ├── edgar_provider.py    # SEC EDGAR XBRL fundamentals (validated, default; supports point-in-time as_of queries)
-│   ├── ibkr_provider.py     # Interactive Brokers provider (optional, for options work)
+│   ├── ibkr_portfolio.py    # Read-only Interactive Brokers position import for Holdings
 │   ├── indicators.py        # Technical indicators and momentum scoring
 │   ├── charts.py            # Chart data serialization (rendered client-side)
 │   ├── benchmarks.py        # Sector benchmark calculation and persistence
@@ -70,11 +70,11 @@ land at the repo root regardless of where the app is run from. Flask's
 The UI is a single page with four tabs: **Watchlist** (today's stock-picker/analysis view, unchanged from earlier versions), **Holdings** (positions you actually own, with live P&L and rating), **Benchmarks** (sector benchmark management), and **Backtesting** (run/review historical scorecard replays).
 
 All market data access goes through the `DataProvider` interface in
-`data_providers.py`. Three implementations exist - Yahoo Finance (`yfinance`),
-SEC EDGAR (`edgar_provider.py`, fundamentals only), and Interactive Brokers
-(`ibkr_provider.py`, via a locally running TWS or IB Gateway) - composed by
-`CompositeProvider` (EDGAR overlaid on Yahoo, the default) or `FallbackProvider`
-(IBKR preferred, Yahoo fallback); see Data Sources below. Yahoo also supplies
+`data_providers.py`. Two implementations exist - Yahoo Finance (`yfinance`)
+and SEC EDGAR (`edgar_provider.py`, fundamentals only) - composed by
+`CompositeProvider` (EDGAR overlaid on Yahoo, the default); see Data Sources
+below. Interactive Brokers is not a data source: it is only used to import
+your positions into Holdings (`ibkr_portfolio.py`). Yahoo also supplies
 options-chain data (`get_put_options`) for the cash-secured put panel - free,
 no separate account needed, same as the rest of Yahoo's market data.
 
@@ -86,8 +86,6 @@ The active provider is selected with the `DATA_PROVIDER` environment variable:
 |---------------------------|-----------------------------------------------------------------------|
 | `auto` / `edgar` (default)| SEC EDGAR validated fundamentals overlaid on Yahoo market data        |
 | `yahoo`                   | Yahoo Finance only                                                    |
-| `ibkr`                    | Interactive Brokers only (TWS or IB Gateway must be running)          |
-| `ibkr+yahoo`              | Interactive Brokers preferred, Yahoo fallback                         |
 
 The stock API's `fetch_status` shows which provider served each result, and
 `fundamental_metrics.fundamentals_source` shows whether EDGAR data was applied.
@@ -105,42 +103,50 @@ symbols and any missing metrics transparently keep their Yahoo values.
 The SEC requires an identifying User-Agent: set `EDGAR_USER_AGENT` in `.env`
 to `"AppName your-email@example.com"` (quotes required).
 
-### Interactive Brokers setup (optional)
+### Interactive Brokers holdings sync (optional)
 
-IBKR is no longer the default data source: its API price data works without
-subscriptions, but validated fundamentals via `reqFundamentalData` now sit
-behind a paid research bundle and the call itself is deprecated by IBKR.
-The provider is kept for the planned options-trading integration and can be
-activated with `DATA_PROVIDER=ibkr+yahoo`.
+**Sync from IBKR** on the Holdings tab (or `scripts/analyze.py sync-holdings`)
+reads your current stock positions from TWS / IB Gateway and shows what would
+change - new positions, changed share counts or average cost, and holdings
+IBKR no longer reports - before you apply it. Applying sets each holding to
+IBKR's shares and average cost (no averaging with what was stored) and keeps
+any purchase date you entered; removing holdings IBKR doesn't report is a
+separate opt-in. The connection is always read-only.
 
-1. Create an IBKR account (a free paper trading account is enough for data).
-2. Install and run **TWS** (Trader Workstation) or **IB Gateway**.
+Not imported (listed as skipped instead): options, futures, cash/forex, short
+positions, and non-USD listings on exchanges without a known Yahoo suffix
+(currently XETRA/Frankfurt → `.DE`/`.F`, Paris `.PA`, Amsterdam `.AS`, SIX
+`.SW`). Positions of one symbol across several accounts are combined.
+Synced positions have no purchase date, so they're left out of the
+performance chart until you add one. Average cost is in the listing's
+currency (e.g. EUR for `.DE`); the holdings table still labels it `$`.
+
+IBKR used to be an optional market-data provider too, but validated
+fundamentals via `reqFundamentalData` need a paid research bundle, so that
+part was removed.
+
+1. Install and run **TWS** (Trader Workstation) or **IB Gateway**, logged in.
    Note: the newer "IBKR Desktop" app does **not** expose the API socket.
-3. In TWS: File → Global Configuration → API → Settings:
+2. In TWS: File → Global Configuration → API → Settings:
    - Enable *ActiveX and Socket Clients*
    - Optionally enable *Read-Only API* (recommended; this app never trades)
    - Note the socket port (TWS paper: `7497`, TWS live: `7496`,
      Gateway paper: `4002`, Gateway live: `4001`)
-4. Configure via environment variables if the defaults do not fit:
+3. Configure via environment variables if the defaults do not fit:
    - `IBKR_HOST` (default `127.0.0.1`)
    - `IBKR_PORT` (default `7497`)
    - `IBKR_CLIENT_ID` (default `11`; each API connection needs a unique id)
 
+When the app runs in WSL, `127.0.0.1` reaches a Windows-side TWS only with
+WSL mirrored networking (`networkingMode=mirrored` in `%USERPROFILE%\.wslconfig`);
+otherwise set `IBKR_HOST` to the Windows host's IP and add it to TWS's
+Trusted IPs.
+
 No credentials are stored in this project: you authenticate by logging into
 TWS/Gateway itself (username, password, two-factor via IBKR Mobile), and the
-app connects to the already-authenticated TWS over a localhost socket. Copy
+app connects to the already-authenticated TWS over a local socket. Copy
 `.env.example` to `.env` for local settings and start the app with
 `uv run --env-file .env python src/app.py`.
-
-Price history uses `reqHistoricalData` (daily adjusted bars). Fundamentals
-use `reqFundamentalData` (`ReportSnapshot`), which returns validated
-Refinitiv (LSEG) ratio data — typically more complete and reliable than
-Yahoo's scraped fundamentals. European symbols with Yahoo-style suffixes
-(e.g. `SAP.DE`) are translated to the matching IBKR contract automatically.
-
-When TWS is not running, `auto` mode detects the missing connection in
-milliseconds, serves the request from Yahoo instead, and waits 60 seconds
-before probing the connection again.
 
 ## Quick Start
 
@@ -165,7 +171,7 @@ Run the tests with `uv run pytest`.
 
 ### Fundamental View
 
-- Raw metrics come from the active `DATA_PROVIDER` (see Data Sources above): by default, SEC EDGAR's audited XBRL filings overlaid on Yahoo Finance (`info` plus quarterly statements) for anything EDGAR doesn't cover; optionally Interactive Brokers (Refinitiv ReportSnapshot) instead.
+- Raw metrics come from the active `DATA_PROVIDER` (see Data Sources above): by default, SEC EDGAR's audited XBRL filings overlaid on Yahoo Finance (`info` plus quarterly statements) for anything EDGAR doesn't cover.
 - Growth metrics include quarterly year-over-year revenue growth, operating cash flow growth, and ROE growth.
 - Sector comparison uses stored medians for P/E, P/B, P/S, ROE, and profit margin.
 - Each sector metric receives a graded 0-10 score based on distance from the sector median (not just a better/worse boolean); the sector alignment component is the average of those scores.

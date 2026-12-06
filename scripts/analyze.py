@@ -9,6 +9,7 @@ screened.
     uv run --env-file .env python scripts/analyze.py backtest NVDA --start 2024-08-01 --end 2026-06-30
     uv run --env-file .env python scripts/analyze.py watchlist
     uv run --env-file .env python scripts/analyze.py profiles
+    uv run --env-file .env python scripts/analyze.py sync-holdings [--apply [--remove-missing]]
 
 JSON goes to stdout; logging goes to stderr.
 """
@@ -31,6 +32,7 @@ import db
 from backtest import run_backtest, save_backtest_result
 from config import SCORING_PROFILES
 from holdings import get_holdings
+from ibkr_portfolio import IBKRConnectionError, sync_holdings_from_ibkr
 from portfolio import load_portfolio
 
 
@@ -113,6 +115,13 @@ def cmd_profiles(_args):
     return {key: value for key, value in SCORING_PROFILES.items()}
 
 
+def cmd_sync_holdings(args):
+    try:
+        return sync_holdings_from_ibkr(apply=args.apply, remove_missing=args.remove_missing)
+    except IBKRConnectionError as error:
+        return {'error': str(error)}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest='command', required=True)
@@ -138,6 +147,13 @@ def main():
 
     sub.add_parser('watchlist', help='Show the watchlist and holdings').set_defaults(func=cmd_watchlist)
     sub.add_parser('profiles', help='List scoring profiles').set_defaults(func=cmd_profiles)
+
+    sync = sub.add_parser('sync-holdings',
+                          help='Compare IBKR positions with holdings (read-only; --apply to write them)')
+    sync.add_argument('--apply', action='store_true', help='Write the positions into analysis.db')
+    sync.add_argument('--remove-missing', action='store_true',
+                      help='With --apply, also delete holdings IBKR no longer reports')
+    sync.set_defaults(func=cmd_sync_holdings)
 
     args = parser.parse_args()
     print(json.dumps(_clean(args.func(args)), indent=2, default=str))
