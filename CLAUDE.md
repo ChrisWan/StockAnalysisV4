@@ -30,6 +30,12 @@ with `bash -l reports/tmp/<name>.sh`.
 | `watchlist` | The user's watchlist (`portfolio.json`) and holdings (`analysis.db`) |
 | `profiles` | Available scoring profiles and weights |
 | `sync-holdings [--apply [--remove-missing]]` | Reads positions from TWS / IB Gateway (read-only) and shows what would change in holdings. Needs TWS running and logged in. Only pass `--apply` when the user asks to update their holdings |
+| `portfolio [--full] [--record]` | The user's holdings as a portfolio: USD totals/P&L, look-through company weights (foreign listings scored via their US listing), sector/rating/currency exposure, concentration, per-holding data-quality warnings and label track records. Start any portfolio review here and pass the warnings on |
+| `earnings-radar [--days N]` | Holdings reporting within N days (default 21): past reactions, options-implied move, weight x move |
+| `track-records [--refresh [--all]]` | How each holding's current label did historically (2-year backtest per symbol, stored). `--refresh` recomputes missing/stale ones (~1 min for 35 symbols) |
+| `digest [--save] [--no-watchlist]` | What changed in holdings + watchlist since the last saved digest (label/score/price moves, new data warnings, track-record flips, reported earnings) and what needs attention now (earnings soon, overweight, drawdown, bearish label, thesis review due), with each flagged symbol's thesis and latest journal entries. Thresholds: `config.DIGEST_RULES`, overridable in `digest_rules.json`. `--save` makes this run the new baseline and journals the changes - only in a scheduled digest or when the user asks (~75 s) |
+| `thesis [SYM]` | All theses (+ reviews due), or one symbol's thesis and timeline. `--set --thesis/--exit-criteria/--review-date` writes one - only when the user asks, with `--author claude` |
+| `journal list [--symbol S] [--portfolio] [--since DATE]` / `journal add [--symbol S] --file F` | Read the journal, or append Claude's review (`--author claude --kind review` are the defaults; write the text to `reports/tmp/` first and pass `--file`) |
 
 - By default `score`/`backtest` use a throwaway DB so screening doesn't pollute
   the UI's rating history. Pass `--record` only for watchlist/holdings symbols
@@ -42,6 +48,12 @@ with `bash -l reports/tmp/<name>.sh`.
 ## Research workflow ("find interesting picks")
 
 Use the `research-picks` skill (`.claude/skills/research-picks/SKILL.md`).
+
+## Recurring review ("run the digest", scheduled runs)
+
+Use the `portfolio-digest` skill (`.claude/skills/portfolio-digest/SKILL.md`).
+The journal is the memory between reviews: read a symbol's thesis and recent
+entries before judging it, and write your conclusion back with `journal add`.
 
 ## Ground rules
 

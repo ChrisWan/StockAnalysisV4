@@ -778,6 +778,118 @@
         code {
             color: var(--accent-strong);
         }
+        .exposure-list {
+            display: grid;
+            gap: 6px;
+            font-size: 12px;
+        }
+        .exposure-row {
+            display: grid;
+            grid-template-columns: minmax(70px, 1.3fr) minmax(40px, 1fr) 44px;
+            align-items: center;
+            gap: 8px;
+        }
+        .exposure-row .exposure-name {
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        .exposure-bar {
+            height: 8px;
+            border-radius: 4px;
+            background: rgba(17, 33, 45, 0.06);
+            overflow: hidden;
+        }
+        .exposure-bar span {
+            display: block;
+            height: 100%;
+            background: var(--accent);
+            border-radius: 4px;
+        }
+        .exposure-row .exposure-pct {
+            text-align: right;
+            font-variant-numeric: tabular-nums;
+        }
+        .dq-badge {
+            display: inline-block;
+            font-size: 11px;
+            padding: 1px 7px;
+            border-radius: 10px;
+            margin-left: 4px;
+            cursor: help;
+        }
+        .dq-badge.error { background: #fde2d6; color: var(--danger); }
+        .dq-badge.warning { background: #fdf0d5; color: var(--warning); }
+        .dq-badge.info { background: rgba(17, 33, 45, 0.06); color: var(--text-muted); }
+        .track-badge {
+            display: inline-block;
+            font-size: 11px;
+            padding: 2px 8px;
+            border-radius: 10px;
+            cursor: help;
+            white-space: nowrap;
+        }
+        .track-badge.supported { background: var(--accent-soft); color: var(--accent-strong); }
+        .track-badge.contradicted { background: #fde2d6; color: var(--danger); }
+        .track-badge.mixed { background: #fdf0d5; color: var(--warning); }
+        .track-badge.neutral,
+        .track-badge.insufficient,
+        .track-badge.none { background: rgba(17, 33, 45, 0.06); color: var(--text-muted); }
+        .listing-note {
+            font-size: 11px;
+            color: var(--text-muted);
+        }
+        .dq-list {
+            font-size: 12px;
+            margin: 0;
+            padding-left: 18px;
+        }
+        .sev-badge {
+            display: inline-block;
+            font-size: 11px;
+            padding: 1px 8px;
+            border-radius: 10px;
+            text-transform: uppercase;
+            letter-spacing: 0.03em;
+        }
+        .sev-badge.high { background: #fde2d6; color: var(--danger); }
+        .sev-badge.medium { background: #fdf0d5; color: var(--warning); }
+        .sev-badge.info { background: rgba(17, 33, 45, 0.06); color: var(--text-muted); }
+        .digest-events td { vertical-align: top; font-size: 14px; }
+        .symbol-link {
+            font-weight: 600;
+            cursor: pointer;
+            color: var(--accent-strong);
+            text-decoration: underline dotted;
+        }
+        .journal-entry {
+            border-left: 3px solid rgba(17, 33, 45, 0.12);
+            padding: 6px 0 6px 12px;
+            margin-bottom: 10px;
+        }
+        .journal-entry.author-user { border-left-color: var(--accent); }
+        .journal-entry.author-claude { border-left-color: #7c3aed; }
+        .journal-entry .journal-meta {
+            font-size: 12px;
+            color: var(--text-muted);
+        }
+        .journal-entry .journal-body {
+            white-space: pre-wrap;
+            font-size: 14px;
+            margin-top: 2px;
+        }
+        .thesis-box {
+            background: rgba(17, 33, 45, 0.03);
+            border-radius: 10px;
+            padding: 12px 14px;
+            margin-bottom: 12px;
+        }
+        .thesis-box .thesis-label {
+            font-size: 11px;
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+            color: var(--text-muted);
+        }
         @media (max-width: 991px) {
             .dashboard-container {
                 margin: 14px;
@@ -873,6 +985,11 @@
                 <li class="nav-item" role="presentation">
                     <button class="nav-link" id="holdings-tab" data-tab-target="#holdings-pane" type="button" role="tab" aria-controls="holdings-pane" aria-selected="false">
                         <i class="fas fa-briefcase"></i> Holdings
+                    </button>
+                </li>
+                <li class="nav-item" role="presentation">
+                    <button class="nav-link" id="journal-tab" data-tab-target="#journal-pane" type="button" role="tab" aria-controls="journal-pane" aria-selected="false">
+                        <i class="fas fa-book"></i> Journal
                     </button>
                 </li>
                 <li class="nav-item" role="presentation">
@@ -1118,6 +1235,23 @@
                                 </div>
                             </div>
                         </div>
+
+                        <div class="row mb-4">
+                            <div class="col-12">
+                                <div class="metric-card analysis-section">
+                                    <div class="scorecard-header">
+                                        <div>
+                                            <h4><i class="fas fa-book"></i> Thesis &amp; Journal</h4>
+                                            <p class="section-caption">Your reasons for watching this company and its latest journal entries.</p>
+                                        </div>
+                                        <button class="btn btn-outline-secondary btn-sm" id="stockJournalOpenBtn">
+                                            <i class="fas fa-pen"></i> Open in Journal
+                                        </button>
+                                    </div>
+                                    <div id="stockJournalContent" class="mt-3"></div>
+                                </div>
+                            </div>
+                        </div>
                         </div>
                     </div> <!-- /.content-wrapper -->
                     </div>
@@ -1171,18 +1305,64 @@
                         </div>
                     </div>
 
+                    <div class="row mb-3">
+                        <div class="col-md-12">
+                            <div class="metric-card">
+                                <div class="section-title-row">
+                                    <div>
+                                        <h5><i class="fas fa-chart-pie"></i> Portfolio Overview</h5>
+                                        <p class="section-caption">All positions converted to USD. Listings of the same company (e.g. NVD.DE and NVDA) count as one.</p>
+                                    </div>
+                                </div>
+                                <div id="portfolioOverview">
+                                    <p class="text-muted">Loads with your holdings.</p>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="row mb-3">
+                        <div class="col-md-12">
+                            <div class="metric-card">
+                                <div class="section-title-row">
+                                    <div>
+                                        <h5><i class="fas fa-calendar-alt"></i> Earnings Radar</h5>
+                                        <p class="section-caption">Holdings reporting soon: past reactions (SEC 8-K release dates), the move options price in, and that move times the company's weight.</p>
+                                    </div>
+                                    <div class="management-action-row" style="margin: 0;">
+                                        <select class="form-select form-select-sm" id="earningsRadarDays" style="width: auto;" onchange="loadEarningsRadar()">
+                                            <option value="14">14 days</option>
+                                            <option value="21" selected>21 days</option>
+                                            <option value="45">45 days</option>
+                                            <option value="90">90 days</option>
+                                        </select>
+                                    </div>
+                                </div>
+                                <div id="earningsRadarContent">
+                                    <p class="text-muted">Loads with your holdings.</p>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
                     <div class="row">
                         <div class="col-md-12">
                             <div class="metric-card">
                                 <div class="section-title-row">
                                     <div>
                                         <h5><i class="fas fa-list"></i> Current Positions</h5>
-                                        <p class="section-caption">Live value and unrealized P&amp;L, refreshed each time you open this tab.</p>
+                                        <p class="section-caption">Live value and unrealized P&amp;L, refreshed each time you open this tab. Track record: how this stock did after the same label over the last 2 years (20-day forward return).</p>
                                     </div>
-                                    <button class="btn btn-outline-primary btn-sm" onclick="loadHoldings()">
-                                        <i class="fas fa-sync"></i> Refresh
-                                    </button>
+                                    <div class="management-action-row" style="margin: 0;">
+                                        <button class="btn btn-outline-primary btn-sm" id="trackRecordBtn" onclick="refreshTrackRecords()">
+                                            <i class="fas fa-history"></i> Update track records
+                                        </button>
+                                        <button class="btn btn-outline-primary btn-sm" onclick="loadHoldings()">
+                                            <i class="fas fa-sync"></i> Refresh
+                                        </button>
+                                    </div>
                                 </div>
+                                <div id="trackRecordStatus" class="management-inline-status"></div>
                                 <div id="holdingsContent">
                                     <p class="text-muted">Open this tab to load your holdings.</p>
                                 </div>
@@ -1216,6 +1396,69 @@
                     </div>
                 </div>
                 <!-- /Holdings Tab -->
+
+                <!-- Journal Tab -->
+                <div class="tab-pane" id="journal-pane" role="tabpanel" aria-labelledby="journal-tab" tabindex="0">
+                    <div class="row mb-3">
+                        <div class="col-md-12">
+                            <div class="metric-card">
+                                <div class="section-title-row">
+                                    <div>
+                                        <h5><i class="fas fa-satellite-dish"></i> Digest</h5>
+                                        <p class="section-caption">What changed in your holdings and watchlist since the last saved digest, and what needs attention now. Each change is also written onto the company's timeline below. Running one takes about a minute.</p>
+                                    </div>
+                                    <div class="management-action-row" style="margin: 0;">
+                                        <button class="btn btn-outline-primary btn-sm" id="runDigestBtn" onclick="runDigest()">
+                                            <i class="fas fa-play"></i> Run digest now
+                                        </button>
+                                    </div>
+                                </div>
+                                <div id="digestContent">
+                                    <p class="text-muted">Loads when you open this tab.</p>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="row mb-3">
+                        <div class="col-lg-8 mb-3">
+                            <div class="metric-card">
+                                <div class="section-title-row">
+                                    <div>
+                                        <h5><i class="fas fa-book"></i> Journal</h5>
+                                        <p class="section-caption">Your notes, Claude's reviews and detected changes on one timeline. Pick a company to see and edit its thesis.</p>
+                                    </div>
+                                    <div class="management-action-row" style="margin: 0;">
+                                        <input type="text" class="form-control form-control-sm" id="journalSymbolFilter" placeholder="Symbol (empty = all)" style="text-transform: uppercase; width: 170px;" onkeydown="if (event.key === 'Enter') { showJournalFor(this.value); }">
+                                        <button class="btn btn-outline-primary btn-sm" onclick="showJournalFor(document.getElementById('journalSymbolFilter').value)">Show</button>
+                                        <button class="btn btn-outline-secondary btn-sm" onclick="showJournalFor('')">All</button>
+                                    </div>
+                                </div>
+                                <div id="thesisEditor" style="display: none;"></div>
+                                <div class="mb-3">
+                                    <textarea class="form-control mb-2" id="journalNoteBody" rows="2" placeholder="Add a note..."></textarea>
+                                    <button class="btn btn-success btn-sm" onclick="addJournalNote()">
+                                        <i class="fas fa-plus"></i> <span id="journalNoteTarget">Add portfolio note</span>
+                                    </button>
+                                    <span id="journalFeedback" class="ms-2"></span>
+                                </div>
+                                <div id="journalTimeline">
+                                    <p class="text-muted">Loads when you open this tab.</p>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="col-lg-4 mb-3">
+                            <div class="metric-card">
+                                <h5><i class="fas fa-lightbulb"></i> Theses</h5>
+                                <p class="section-caption">Why you own or watch each company and what would change your mind.</p>
+                                <div id="thesesList">
+                                    <p class="text-muted">Loads when you open this tab.</p>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                <!-- /Journal Tab -->
 
                 <!-- Benchmarks Tab -->
                 <div class="tab-pane" id="benchmarks-pane" role="tabpanel" aria-labelledby="benchmarks-tab" tabindex="0">
@@ -1453,6 +1696,8 @@
                         loadHoldingsPerformance();
                     } else if (tabButton.id === 'backtesting-tab') {
                         loadBacktestResults();
+                    } else if (tabButton.id === 'journal-tab') {
+                        loadJournalTab();
                     }
                 });
             });
@@ -1741,6 +1986,7 @@
                 } else {
                     document.getElementById('putOptionsCard').style.display = 'none';
                 }
+                loadStockJournal(data.symbol);
 
                 // Update fundamental metrics
                 const metricsContainer = document.getElementById('fundamentalMetrics');
@@ -2268,11 +2514,71 @@
             }
         }
 
-        function formatMoney(value) {
+        const CURRENCY_SYMBOLS = { USD: '$', EUR: '€', GBP: '£', CHF: 'CHF ', JPY: '¥' };
+
+        function formatMoney(value, currency) {
             if (value === null || value === undefined) {
                 return 'N/A';
             }
-            return `$${value.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+            const amount = value.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+            const code = currency || 'USD';
+            const symbol = CURRENCY_SYMBOLS[code];
+            return symbol ? `${symbol}${amount}` : `${amount} ${code}`;
+        }
+
+        function escapeHtml(value) {
+            return String(value === null || value === undefined ? '' : value)
+                .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+        }
+
+        function formatPct(fraction, digits = 1) {
+            return fraction === null || fraction === undefined ? 'N/A' : `${(fraction * 100).toFixed(digits)}%`;
+        }
+
+        function signedPct(value, digits = 1) {
+            if (value === null || value === undefined) {
+                return 'N/A';
+            }
+            return `${value >= 0 ? '+' : ''}${Number(value).toFixed(digits)}%`;
+        }
+
+        const SEVERITY_ORDER = ['error', 'warning', 'info'];
+
+        function renderWarningBadges(warnings) {
+            if (!warnings || !warnings.length) {
+                return '';
+            }
+            return SEVERITY_ORDER.map(severity => {
+                const matching = warnings.filter(w => w.severity === severity);
+                if (!matching.length) {
+                    return '';
+                }
+                const icon = severity === 'info' ? 'fa-info-circle' : 'fa-exclamation-triangle';
+                const title = escapeHtml(matching.map(w => w.message).join('\n\n'));
+                return `<span class="dq-badge ${severity}" title="${title}"><i class="fas ${icon}"></i> ${matching.length}</span>`;
+            }).join('');
+        }
+
+        const TRACK_VERDICT_LABELS = {
+            supported: 'Supported', contradicted: 'Contradicted', mixed: 'Mixed',
+            neutral: 'HOLD history', insufficient: 'Too few signals',
+        };
+
+        function renderTrackBadge(holding) {
+            if (holding.is_fund) {
+                return '<span class="text-muted" style="font-size: 11px;">n/a (fund)</span>';
+            }
+            const record = holding.track_record;
+            if (!record) {
+                return '<span class="track-badge none" title="Not computed yet - use Update track records">not computed</span>';
+            }
+            const label = TRACK_VERDICT_LABELS[record.verdict] || record.verdict;
+            const title = escapeHtml(`${record.message}\nBacktest ${record.window}, computed ${record.computed_at.slice(0, 10)}` +
+                (record.fresh ? '' : ' (older than 7 days)') +
+                (record.fundamentals_available ? '' : '\nNo EDGAR history: technical signals only'));
+            const stale = record.fresh ? '' : ' <i class="fas fa-clock"></i>';
+            return `<span class="track-badge ${record.verdict}" title="${title}">${label}${stale}</span>`;
         }
 
         function renderHoldingsTable(holdingsList) {
@@ -2285,31 +2591,48 @@
 
             let html = '<div class="table-shell table-responsive"><table class="table table-sm">';
             html += '<thead><tr><th>Symbol</th><th>Shares</th><th>Avg Cost</th><th>Price</th>' +
-                    '<th>Value</th><th>Unrealized P&amp;L</th><th>Rating</th><th></th></tr></thead><tbody>';
+                    '<th>Value</th><th>Unrealized P&amp;L</th><th>Rating</th><th>Track record</th><th>Data</th><th></th></tr></thead><tbody>';
 
             holdingsList.forEach(holding => {
+                const currency = holding.currency || 'USD';
                 const pnl = holding.unrealized_pnl;
                 const pnlPct = holding.unrealized_pnl_pct;
                 const pnlClass = pnl === null ? '' : (pnl >= 0 ? 'text-success' : 'text-danger');
-                const pnlText = pnl === null ? 'N/A' : `${formatMoney(pnl)} (${pnl >= 0 ? '+' : ''}${pnlPct}%)`;
-                const ratingBadge = holding.rating
-                    ? `<span class="recommendation-badge ${getHoldingRatingClass(holding.rating)}" style="font-size: 12px; padding: 4px 10px;">${holding.rating}</span>`
-                    : '<span class="text-muted">N/A</span>';
+                const pnlText = pnl === null ? 'N/A' : `${formatMoney(pnl, currency)} (${pnl >= 0 ? '+' : ''}${pnlPct}%)`;
+                const ratingBadge = holding.is_fund
+                    ? '<span class="text-muted" style="font-size: 12px;">n/a (fund)</span>'
+                    : holding.rating
+                        ? `<span class="recommendation-badge ${getHoldingRatingClass(holding.rating)}" style="font-size: 12px; padding: 4px 10px;">${holding.rating}</span>`
+                        : '<span class="text-muted">N/A</span>';
                 const changeNote = holding.rating_change
                     ? `<div class="text-muted" style="font-size: 11px; margin-top: 4px;"><i class="fas fa-arrow-right"></i> was ${holding.rating_change.previous_label} ${holding.rating_change.days_since_previous_reading}d ago</div>`
+                    : '';
+                const listingNote = holding.analysis_symbol && holding.analysis_symbol !== holding.symbol
+                    ? `<div class="listing-note">scored as ${escapeHtml(holding.analysis_symbol)}</div>`
+                    : '';
+                const name = holding.company_name
+                    ? `<div class="listing-note" title="${escapeHtml(holding.company_name)}" style="max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${escapeHtml(holding.company_name)}</div>`
                     : '';
 
                 html += `
                     <tr>
-                        <td><strong>${holding.symbol}</strong></td>
+                        <td><strong>${escapeHtml(holding.symbol)}</strong>${name}${listingNote}</td>
                         <td>${holding.shares}</td>
-                        <td>${formatMoney(holding.cost_basis_per_share)}</td>
-                        <td>${formatMoney(holding.current_price)}</td>
-                        <td>${formatMoney(holding.market_value)}</td>
+                        <td>${formatMoney(holding.cost_basis_per_share, currency)}</td>
+                        <td>${formatMoney(holding.current_price, currency)}</td>
+                        <td>${formatMoney(holding.market_value, currency)}</td>
                         <td class="${pnlClass}">${pnlText}</td>
                         <td>${ratingBadge}${changeNote}</td>
-                        <td>
-                            <button class="btn btn-outline-danger btn-sm" onclick="removeHolding('${holding.symbol}')">
+                        <td>${renderTrackBadge(holding)}</td>
+                        <td>${renderWarningBadges(holding.warnings)}</td>
+                        <td style="white-space: nowrap;">
+                            <button class="btn btn-outline-secondary btn-sm" title="Thesis and journal" onclick="openJournalFor('${escapeHtml(holding.analysis_symbol || holding.symbol)}')">
+                                <i class="fas fa-book"></i>
+                            </button>
+                            <button class="btn btn-outline-secondary btn-sm" title="Set the listing this holding is scored by" onclick="editUnderlying('${escapeHtml(holding.symbol)}', '${escapeHtml(holding.underlying_symbol || '')}')">
+                                <i class="fas fa-link"></i>
+                            </button>
+                            <button class="btn btn-outline-danger btn-sm" onclick="removeHolding('${escapeHtml(holding.symbol)}')">
                                 <i class="fas fa-trash"></i>
                             </button>
                         </td>
@@ -2321,16 +2644,459 @@
             container.innerHTML = html;
         }
 
+        function renderExposure(title, rows, limit) {
+            const shown = rows.slice(0, limit);
+            const rest = rows.slice(limit).reduce((sum, row) => sum + row.weight, 0);
+            let html = `<div class="insight-card"><h6>${title}</h6><div class="exposure-list">`;
+            shown.forEach(row => {
+                html += `<div class="exposure-row"><span class="exposure-name" title="${escapeHtml(row.name)}">${escapeHtml(row.name)}</span>` +
+                        `<span class="exposure-bar"><span style="width: ${(row.weight * 100).toFixed(1)}%"></span></span>` +
+                        `<span class="exposure-pct">${formatPct(row.weight)}</span></div>`;
+            });
+            if (rest > 0) {
+                html += `<div class="exposure-row text-muted"><span class="exposure-name">${rows.length - limit} more</span><span></span><span class="exposure-pct">${formatPct(rest)}</span></div>`;
+            }
+            return html + '</div></div>';
+        }
+
+        function renderPortfolioOverview(analytics, holdingsList) {
+            const container = document.getElementById('portfolioOverview');
+            if (!analytics || !analytics.total_value) {
+                container.innerHTML = '<p class="text-muted">No priced holdings to analyze yet.</p>';
+                return;
+            }
+            const conc = analytics.concentration;
+            const pnlClass = analytics.unrealized_pnl >= 0 ? 'text-success' : 'text-danger';
+            const fx = Object.entries(analytics.fx_rates || {})
+                .filter(([code]) => code !== analytics.base_currency)
+                .map(([code, rate]) => `1 ${escapeHtml(code)} = ${rate.toFixed(4)} ${analytics.base_currency}`).join(', ');
+
+            let html = '<div class="insight-grid mb-3">';
+            html += `<div class="insight-card"><h6>Total value</h6><div class="insight-card-value">${formatMoney(analytics.total_value)}</div>` +
+                    `<small class="text-muted">Cost ${formatMoney(analytics.total_cost)}${fx ? ` &middot; ${fx}` : ''}</small></div>`;
+            html += `<div class="insight-card"><h6>Unrealized P&amp;L</h6><div class="insight-card-value ${pnlClass}">${formatMoney(analytics.unrealized_pnl)}</div>` +
+                    `<small class="text-muted">${signedPct(analytics.unrealized_pnl_pct, 2)} on cost</small></div>`;
+            html += `<div class="insight-card"><h6>Top ${conc.top_n} companies</h6><div class="insight-card-value">${formatPct(conc.top_n_weight)}</div>` +
+                    `<small class="text-muted">Largest: ${escapeHtml(conc.largest)} at ${formatPct(conc.largest_weight)}</small></div>`;
+            html += `<div class="insight-card"><h6>Effective positions</h6><div class="insight-card-value">${conc.effective_positions}</div>` +
+                    `<small class="text-muted">${conc.company_count} companies, diversified like ${conc.effective_positions} equal-sized ones (1/HHI)</small></div>`;
+            html += '</div><div class="insight-grid mb-3">';
+            html += renderExposure('Largest companies (look-through)', analytics.companies.map(c => ({
+                name: `${c.analysis_symbol}${c.listings.length > 1 || c.listings[0] !== c.analysis_symbol ? ` (${c.listings.join(', ')})` : ''}`,
+                weight: c.weight,
+            })), 8);
+            html += renderExposure('Sector', analytics.exposures.sector, 6);
+            html += renderExposure('Current rating', analytics.exposures.rating, 6);
+            html += renderExposure('Currency', analytics.exposures.currency, 4);
+            html += '</div>';
+
+            const flagged = holdingsList
+                .map(h => ({ symbol: h.symbol, warnings: (h.warnings || []).filter(w => w.severity !== 'info') }))
+                .filter(h => h.warnings.length);
+            const notes = [];
+            if (analytics.excluded && analytics.excluded.length) {
+                notes.push(`Left out of totals: ${analytics.excluded.map(e => `${escapeHtml(e.symbol)} (${escapeHtml(e.reason)})`).join(', ')}.`);
+            }
+            if (analytics.missing_purchase_dates) {
+                notes.push(`${analytics.missing_purchase_dates} holding(s) have no purchase date, so they are left out of the performance chart below.`);
+            }
+            if (flagged.length || notes.length) {
+                html += '<div class="alert alert-warning mb-0" style="font-size: 13px;"><strong><i class="fas fa-exclamation-triangle"></i> Check these numbers before relying on them</strong><ul class="dq-list mt-1">';
+                flagged.forEach(h => h.warnings.forEach(w => {
+                    html += `<li><strong>${escapeHtml(h.symbol)}</strong>: ${escapeHtml(w.message)}</li>`;
+                }));
+                notes.forEach(note => { html += `<li>${note}</li>`; });
+                html += '</ul></div>';
+            }
+            container.innerHTML = html;
+        }
+
+        function renderEarningsRadar(radar) {
+            const container = document.getElementById('earningsRadarContent');
+            if (!radar.upcoming.length) {
+                container.innerHTML = `<p class="text-muted">No holdings report in the next ${radar.window_days} days.</p>`;
+                return;
+            }
+            let html = `<p class="section-caption mb-2">${formatPct(radar.weight_reporting)} of the portfolio reports in the next ${radar.window_days} days` +
+                       (radar.combined_impact_pct !== null ? `; typical moves times weights add up to about ${radar.combined_impact_pct.toFixed(1)}% of the whole portfolio.` : '.') + '</p>';
+            html += '<div class="table-shell table-responsive"><table class="table table-sm">';
+            html += '<thead><tr><th>Company</th><th>Date</th><th>Weight</th><th>Implied move</th><th>Past reactions</th><th>Portfolio impact</th></tr></thead><tbody>';
+            radar.upcoming.forEach(entry => {
+                const implied = entry.implied_move
+                    ? `&plusmn;${entry.implied_move.implied_move_pct}%<div class="listing-note">straddle to ${entry.implied_move.expiration}${entry.implied_move.premium_source === 'last_trade' ? ', last trades' : ''}</div>`
+                    : '<span class="text-muted">n/a</span>';
+                const stats = entry.past_reaction_stats;
+                const pastTitle = escapeHtml(entry.past_reactions.map(r => `${r.date}: ${signedPct(r.move_pct)}`).join('\n'));
+                const past = stats
+                    ? `<span title="${pastTitle}" style="cursor: help;">avg &plusmn;${stats.avg_abs_move_pct}%, max ${stats.max_abs_move_pct}%</span><div class="listing-note">down after ${stats.down_count} of ${stats.count}</div>`
+                    : '<span class="text-muted">n/a</span>';
+                const impact = entry.portfolio_impact_pct !== null
+                    ? `&plusmn;${entry.portfolio_impact_pct}%<div class="listing-note">${entry.expected_move_basis === 'options' ? 'from implied move' : 'from past moves'}</div>`
+                    : '<span class="text-muted">n/a</span>';
+                const when = entry.days_until === 0 ? 'today' : `in ${entry.days_until}d`;
+                html += `<tr><td><strong>${escapeHtml(entry.analysis_symbol)}</strong><div class="listing-note">${escapeHtml(entry.listings.join(', '))}</div></td>` +
+                        `<td>${entry.next_earnings_date}<div class="listing-note">${when}</div></td>` +
+                        `<td>${formatPct(entry.weight)}</td><td>${implied}</td><td>${past}</td><td>${impact}</td></tr>`;
+            });
+            html += '</tbody></table></div>';
+            if (radar.no_date.length) {
+                html += `<p class="listing-note mt-2">No earnings date known for: ${radar.no_date.map(n => escapeHtml(n.analysis_symbol)).join(', ')}.</p>`;
+            }
+            container.innerHTML = html;
+        }
+
+        window.loadEarningsRadar = function() {
+            const container = document.getElementById('earningsRadarContent');
+            const days = document.getElementById('earningsRadarDays').value;
+            container.innerHTML = '<p class="text-muted"><i class="fas fa-spinner fa-spin"></i> Checking earnings dates and option prices...</p>';
+            fetchJson(`/api/holdings/earnings-radar?days=${encodeURIComponent(days)}`)
+                .then(renderEarningsRadar)
+                .catch(error => {
+                    console.error('Error loading earnings radar:', error);
+                    renderInlineMessage(container, 'danger', error.message);
+                });
+        };
+
         window.loadHoldings = function() {
             const container = document.getElementById('holdingsContent');
             container.innerHTML = '<p class="text-muted"><i class="fas fa-spinner fa-spin"></i> Loading holdings...</p>';
+            document.getElementById('portfolioOverview').innerHTML =
+                '<p class="text-muted"><i class="fas fa-spinner fa-spin"></i> Loading...</p>';
 
             fetchJson('/api/holdings')
-                .then(data => renderHoldingsTable(data.holdings))
+                .then(data => {
+                    renderHoldingsTable(data.holdings);
+                    renderPortfolioOverview(data.analytics, data.holdings);
+                    if (data.holdings.length) {
+                        loadEarningsRadar();
+                    }
+                })
                 .catch(error => {
                     console.error('Error loading holdings:', error);
                     renderInlineMessage(container, 'danger', error.message);
                 });
+        };
+
+        let journalSymbol = '';
+        const EVENT_TYPE_LABELS = {
+            label_change: 'Label', score_change: 'Score', price_move: 'Price', warning_new: 'Data warning',
+            warning_resolved: 'Warning cleared', track_verdict_change: 'Track record',
+            earnings_reported: 'Reported', added: 'Added', removed: 'Removed', earnings_soon: 'Earnings',
+            overweight: 'Weight', drawdown: 'Drawdown', bearish_label: 'Bearish label',
+            review_due: 'Review due', missing_theses: 'No thesis',
+        };
+
+        function formatTimestamp(value) {
+            return value ? value.replace('T', ' ').slice(0, 16) : '';
+        }
+
+        function symbolLink(symbol) {
+            if (!symbol) {
+                return '<span class="text-muted">Portfolio</span>';
+            }
+            const safe = escapeHtml(symbol);
+            return `<span class="symbol-link" onclick="showJournalFor('${safe}')">${safe}</span>`;
+        }
+
+        function renderDigestEvents(title, events) {
+            if (!events.length) {
+                return `<h6 class="mt-3">${title}</h6><p class="text-muted mb-0">Nothing.</p>`;
+            }
+            const rows = events.map(event => `
+                <tr>
+                    <td><span class="sev-badge ${event.severity}">${event.severity}</span></td>
+                    <td>${symbolLink(event.symbol)}</td>
+                    <td class="text-muted">${escapeHtml(EVENT_TYPE_LABELS[event.type] || event.type)}</td>
+                    <td>${escapeHtml(event.message)}</td>
+                </tr>`).join('');
+            return `<h6 class="mt-3">${title} (${events.length})</h6>
+                <div class="table-responsive"><table class="table table-sm digest-events mb-0"><tbody>${rows}</tbody></table></div>`;
+        }
+
+        function renderDigest(result, runs) {
+            const container = document.getElementById('digestContent');
+            if (!result) {
+                container.innerHTML = '<p class="text-muted mb-0">No digest saved yet. Run one to set the baseline; the next run shows what changed since.</p>';
+                return;
+            }
+            const portfolio = result.portfolio || {};
+            const previous = result.previous_run
+                ? `compared with the digest of ${formatTimestamp(result.previous_run.created_at)}`
+                : 'first digest: no baseline to compare with yet';
+            const valueChange = portfolio.change_pct !== null && portfolio.change_pct !== undefined
+                ? ` &middot; portfolio ${signedPct(portfolio.change_pct)} since then` : '';
+            const errors = (result.errors || []).length
+                ? `<p class="text-muted small mb-0 mt-2">Not fetched this time: ${result.errors.map(e => escapeHtml(e.symbol)).join(', ')}</p>` : '';
+            const history = runs && runs.length > 1
+                ? `<p class="text-muted small mb-0 mt-2">Earlier runs: ${runs.slice(1, 6).map(r => formatTimestamp(r.created_at)).join(', ')}</p>` : '';
+            container.innerHTML = `
+                <p class="mb-1"><strong>${formatTimestamp(result.as_of)}</strong>
+                    <span class="text-muted">(${previous}${valueChange})</span></p>
+                <p class="text-muted small mb-0">${result.counts.symbols} companies checked &middot;
+                    ${result.counts.changes} changes &middot; ${result.counts.attention} need attention &middot;
+                    ${result.counts.high} high</p>
+                ${renderDigestEvents('Changes since last digest', result.changes)}
+                ${renderDigestEvents('Needs attention', result.attention)}
+                ${errors}${history}`;
+        }
+
+        function loadDigest() {
+            return fetchJson('/api/digest')
+                .then(payload => renderDigest(payload.latest, payload.runs))
+                .catch(error => renderInlineMessage(document.getElementById('digestContent'), 'danger', escapeHtml(error.message)));
+        }
+
+        window.runDigest = function() {
+            const button = document.getElementById('runDigestBtn');
+            button.disabled = true;
+            button.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Running...';
+            fetchJson('/api/digest/run', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ save: true }),
+            })
+                .then(() => Promise.all([loadDigest(), loadJournalTimeline(), loadTheses()]))
+                .catch(error => renderInlineMessage(document.getElementById('digestContent'), 'danger', escapeHtml(error.message)))
+                .finally(() => {
+                    button.disabled = false;
+                    button.innerHTML = '<i class="fas fa-play"></i> Run digest now';
+                });
+        };
+
+        function renderJournalEntries(entries, showSymbol) {
+            if (!entries.length) {
+                return '<p class="text-muted mb-0">No entries yet.</p>';
+            }
+            return entries.map(entry => {
+                const remove = entry.author === 'user' && (entry.kind === 'note' || entry.kind === 'review')
+                    ? ` &middot; <a href="#" onclick="deleteJournalEntry(${entry.id}); return false;">delete</a>` : '';
+                const symbol = showSymbol ? `${symbolLink(entry.symbol)} &middot; ` : '';
+                return `<div class="journal-entry author-${escapeHtml(entry.author)}">
+                    <div class="journal-meta">${symbol}${formatTimestamp(entry.created_at)} &middot;
+                        ${escapeHtml(entry.author)} &middot; ${escapeHtml(entry.kind)}${remove}</div>
+                    <div class="journal-body">${escapeHtml(entry.body)}</div>
+                </div>`;
+            }).join('');
+        }
+
+        function loadJournalTimeline() {
+            const url = journalSymbol ? `/api/journal?symbol=${encodeURIComponent(journalSymbol)}&limit=100` : '/api/journal?limit=100';
+            return fetchJson(url)
+                .then(payload => {
+                    document.getElementById('journalTimeline').innerHTML = renderJournalEntries(payload.entries, !journalSymbol);
+                })
+                .catch(error => renderInlineMessage(document.getElementById('journalTimeline'), 'danger', escapeHtml(error.message)));
+        }
+
+        function renderThesisEditor(symbol, thesis) {
+            const editor = document.getElementById('thesisEditor');
+            if (!symbol) {
+                editor.style.display = 'none';
+                editor.innerHTML = '';
+                return;
+            }
+            const t = thesis || {};
+            editor.style.display = 'block';
+            editor.innerHTML = `
+                <div class="thesis-box">
+                    <h6 class="mb-2">${escapeHtml(symbol)} thesis</h6>
+                    <label class="thesis-label" for="thesisText">Why I own / watch it</label>
+                    <textarea class="form-control mb-2" id="thesisText" rows="3">${escapeHtml(t.thesis)}</textarea>
+                    <label class="thesis-label" for="thesisExit">What would change my mind (exit or entry criteria)</label>
+                    <textarea class="form-control mb-2" id="thesisExit" rows="2">${escapeHtml(t.exit_criteria)}</textarea>
+                    <div class="d-flex align-items-end gap-2 flex-wrap">
+                        <div>
+                            <label class="thesis-label" for="thesisReview">Review by</label>
+                            <input type="date" class="form-control form-control-sm" id="thesisReview" value="${escapeHtml(t.review_date)}">
+                        </div>
+                        <button class="btn btn-primary btn-sm" onclick="saveThesis()">Save thesis</button>
+                        <span id="thesisFeedback" class="small text-muted">${t.updated_at ? 'Last changed ' + formatTimestamp(t.updated_at) : 'No thesis yet.'}</span>
+                    </div>
+                </div>`;
+        }
+
+        function loadTheses() {
+            return fetchJson('/api/theses')
+                .then(payload => {
+                    const symbols = Object.keys(payload.theses);
+                    const container = document.getElementById('thesesList');
+                    if (!symbols.length) {
+                        container.innerHTML = '<p class="text-muted mb-0">None yet. Pick a company on the left to write one.</p>';
+                        return;
+                    }
+                    const due = new Set(payload.reviews_due);
+                    container.innerHTML = symbols.map(symbol => {
+                        const thesis = payload.theses[symbol];
+                        const review = thesis.review_date
+                            ? `<span class="${due.has(symbol) ? 'text-danger fw-semibold' : 'text-muted'}"> &middot; review ${escapeHtml(thesis.review_date)}</span>` : '';
+                        const text = thesis.thesis || thesis.exit_criteria || '';
+                        return `<div class="mb-2">${symbolLink(symbol)}<span class="small">${review}</span>
+                            <div class="small text-muted">${escapeHtml(text.length > 110 ? text.slice(0, 110) + '...' : text)}</div></div>`;
+                    }).join('');
+                })
+                .catch(error => renderInlineMessage(document.getElementById('thesesList'), 'danger', escapeHtml(error.message)));
+        }
+
+        window.showJournalFor = function(symbol) {
+            journalSymbol = (symbol || '').trim().toUpperCase();
+            document.getElementById('journalSymbolFilter').value = journalSymbol;
+            document.getElementById('journalNoteTarget').textContent = journalSymbol ? `Add note to ${journalSymbol}` : 'Add portfolio note';
+            if (journalSymbol) {
+                fetchJson(`/api/theses/${encodeURIComponent(journalSymbol)}`)
+                    .then(payload => renderThesisEditor(journalSymbol, payload.thesis))
+                    .catch(error => renderInlineMessage(document.getElementById('thesisEditor'), 'danger', escapeHtml(error.message)));
+            } else {
+                renderThesisEditor('', null);
+            }
+            loadJournalTimeline();
+        };
+
+        window.saveThesis = function() {
+            fetchJson(`/api/theses/${encodeURIComponent(journalSymbol)}`, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    thesis: document.getElementById('thesisText').value,
+                    exit_criteria: document.getElementById('thesisExit').value,
+                    review_date: document.getElementById('thesisReview').value,
+                }),
+            })
+                .then(payload => {
+                    renderThesisEditor(journalSymbol, payload.thesis);
+                    document.getElementById('thesisFeedback').textContent = payload.thesis ? 'Saved.' : 'Thesis cleared.';
+                    return Promise.all([loadJournalTimeline(), loadTheses()]);
+                })
+                .catch(error => { document.getElementById('thesisFeedback').textContent = error.message; });
+        };
+
+        window.addJournalNote = function() {
+            const field = document.getElementById('journalNoteBody');
+            const feedback = document.getElementById('journalFeedback');
+            fetchJson('/api/journal', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ symbol: journalSymbol || null, body: field.value }),
+            })
+                .then(() => {
+                    field.value = '';
+                    feedback.textContent = '';
+                    return loadJournalTimeline();
+                })
+                .catch(error => { feedback.textContent = error.message; });
+        };
+
+        window.deleteJournalEntry = function(entryId) {
+            if (!confirm('Delete this note?')) {
+                return;
+            }
+            fetchJson(`/api/journal/${entryId}`, { method: 'DELETE' })
+                .then(() => loadJournalTimeline())
+                .catch(error => alert(error.message));
+        };
+
+        window.openJournalFor = function(symbol) {
+            document.getElementById('journal-tab').click();
+            showJournalFor(symbol);
+        };
+
+        window.loadJournalTab = function() {
+            loadDigest();
+            loadTheses();
+            showJournalFor(journalSymbol);
+        };
+
+        window.loadStockJournal = function(symbol) {
+            const container = document.getElementById('stockJournalContent');
+            document.getElementById('stockJournalOpenBtn').onclick = () => openJournalFor(symbol);
+            container.innerHTML = '<p class="text-muted mb-0">Loading...</p>';
+            fetchJson(`/api/theses/${encodeURIComponent(symbol)}`)
+                .then(payload => {
+                    const thesis = payload.thesis;
+                    const thesisHtml = thesis
+                        ? `<div class="thesis-box">
+                            ${thesis.thesis ? `<div class="thesis-label">Why I watch it</div><div class="mb-2" style="white-space: pre-wrap;">${escapeHtml(thesis.thesis)}</div>` : ''}
+                            ${thesis.exit_criteria ? `<div class="thesis-label">What would change my mind</div><div class="mb-2" style="white-space: pre-wrap;">${escapeHtml(thesis.exit_criteria)}</div>` : ''}
+                            ${thesis.review_date ? `<div class="small text-muted">Review by ${escapeHtml(thesis.review_date)}</div>` : ''}
+                           </div>`
+                        : '<p class="text-muted">No thesis yet. Open the journal to write down why you watch this company.</p>';
+                    container.innerHTML = thesisHtml + renderJournalEntries(payload.entries.slice(0, 5), false);
+                })
+                .catch(error => renderInlineMessage(container, 'danger', escapeHtml(error.message)));
+        };
+
+        window.editUnderlying = function(symbol, current) {
+            const value = prompt(
+                `Score ${symbol} via which listing?\n\n` +
+                `Enter a US ticker (e.g. NVDA), ${symbol} itself to use this listing as is, ` +
+                'or leave empty to detect it automatically.', current || '');
+            if (value === null) {
+                return;
+            }
+            fetchJson('/api/holdings/underlying', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ symbol: symbol, underlying_symbol: value.trim() })
+            })
+            .then(() => {
+                setHoldingsFeedback('success', `${symbol} updated.`);
+                loadHoldings();
+            })
+            .catch(error => setHoldingsFeedback('danger', error.message));
+        };
+
+        let trackRecordPoll = null;
+
+        function renderTrackRecordStatus(status) {
+            const target = document.getElementById('trackRecordStatus');
+            const button = document.getElementById('trackRecordBtn');
+            if (status.running) {
+                button.disabled = true;
+                target.innerHTML = `<div class="alert alert-info mb-2" style="font-size: 13px;"><i class="fas fa-spinner fa-spin"></i> ` +
+                    `Backtesting ${status.done + 1} of ${status.total}${status.current ? ` (${escapeHtml(status.current)})` : ''}...</div>`;
+                return;
+            }
+            button.disabled = false;
+            const failed = status.failed && status.failed.length
+                ? ` Could not backtest: ${status.failed.map(f => escapeHtml(f.symbol)).join(', ')}.` : '';
+            target.innerHTML = status.finished_at
+                ? `<div class="alert alert-success mb-2" style="font-size: 13px;">Track records updated (${status.done - (status.failed || []).length} of ${status.total}).${failed}</div>`
+                : '';
+        }
+
+        function pollTrackRecords() {
+            fetchJson('/api/holdings/track-records/status')
+                .then(status => {
+                    renderTrackRecordStatus(status);
+                    if (status.running) {
+                        trackRecordPoll = setTimeout(pollTrackRecords, 2000);
+                    } else {
+                        trackRecordPoll = null;
+                        loadHoldings();
+                    }
+                })
+                .catch(error => renderInlineMessage(document.getElementById('trackRecordStatus'), 'danger', error.message));
+        }
+
+        window.refreshTrackRecords = function() {
+            const target = document.getElementById('trackRecordStatus');
+            fetch('/api/holdings/track-records/refresh', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({})
+            })
+            .then(response => response.json())
+            .then(data => {
+                if (data.error) {
+                    throw new Error(data.error);
+                }
+                if (!data.running && !data.started) {
+                    target.innerHTML = `<div class="alert alert-light border mb-2" style="font-size: 13px;">${escapeHtml(data.message || 'Nothing to update.')}</div>`;
+                    return;
+                }
+                renderTrackRecordStatus(data);
+                if (!trackRecordPoll) {
+                    trackRecordPoll = setTimeout(pollTrackRecords, 2000);
+                }
+            })
+            .catch(error => renderInlineMessage(target, 'danger', error.message));
         };
 
         window.addHolding = function() {

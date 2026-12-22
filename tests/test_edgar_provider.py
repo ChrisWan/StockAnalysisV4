@@ -1,5 +1,6 @@
 import unittest
 from datetime import date, timedelta
+from unittest import mock
 
 import data_providers
 import edgar_provider
@@ -334,6 +335,30 @@ class CompositeProviderTests(unittest.TestCase):
         merged = provider.get_fundamentals('AAPL')
 
         self.assertEqual(merged['profit_margin'], 0.2)
+
+
+class EarningsReleaseDatesTests(unittest.TestCase):
+    def test_only_8k_item_2_02_filings_count(self):
+        provider = edgar_provider.EdgarFundamentalsProvider()
+        provider._ticker_map = {'MU': 723125}
+        submissions = {'filings': {'recent': {
+            'filingDate': ['2026-09-30', '2026-09-30', '2026-08-01', '2026-06-24', '2026-05-01'],
+            'form': ['8-K', '10-K', '8-K', '8-K', '8-K/A'],
+            'items': ['2.02,9.01', '', '5.02', '2.02', '2.02'],
+        }}}
+        requested = []
+        provider._get_json = lambda url: requested.append(url) or submissions
+
+        self.assertEqual(provider.get_earnings_release_dates('mu'), ['2026-06-24', '2026-09-30'])
+        self.assertEqual(requested, ['https://data.sec.gov/submissions/CIK0000723125.json'])
+
+    def test_composite_falls_back_to_market_when_not_in_edgar(self):
+        market = FakeMarket()
+        market.get_earnings_release_dates = lambda symbol: []
+        edgar = FakeEdgar()
+        edgar.get_earnings_release_dates = mock.Mock(side_effect=LookupError('not US-listed'))
+        provider = data_providers.CompositeProvider(edgar, market)
+        self.assertEqual(provider.get_earnings_release_dates('NOVO-B.CO'), [])
 
 
 class AsOfFilteringTests(unittest.TestCase):

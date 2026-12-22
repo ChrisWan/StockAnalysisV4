@@ -683,6 +683,138 @@ class StockAnalysisTests(unittest.TestCase):
         self.assertEqual(holding['unrealized_pnl'], 300.0)  # (180-150)*10
         self.assertEqual(holding['rating'], 'BUY')
 
+    def test_foreign_listing_is_priced_locally_but_scored_via_us_listing(self):
+        holdings_module.upsert_holding('NVD.DE', 10, 100.0)
+        holdings_module.upsert_holding('NVDA', 5, 120.0)
+        stock_app._underlying_misses.clear()
+        stock_app.fx_cache.clear()
+        stock_app.fundamental_cache['NVD.DE'] = {
+            'current_price': 130.0, 'currency': 'EUR', 'quote_type': 'EQUITY',
+            'company_name': 'NVIDIA Corporation', 'short_name': 'NVIDIA CORP'}
+        stock_app.fundamental_cache['NVDA'] = {
+            'current_price': 150.0, 'currency': 'USD', 'quote_type': 'EQUITY', 'sector': 'Technology',
+            'company_name': 'NVIDIA Corporation', 'fundamentals_source': 'edgar (validated) + yahoo'}
+        scored = []
+
+        def fake_scorecard(*args, **kwargs):
+            return {'label': 'BUY', 'total_score': 7.0}
+
+        with mock.patch.object(stock_app, 'get_provider') as get_provider_mock, \
+             mock.patch.object(stock_app, 'fetch_single_stock_data',
+                               side_effect=lambda symbol: scored.append(symbol) or {'source': 'cache'}), \
+             mock.patch.object(stock_app, 'calculate_fundamental_analysis', return_value={}), \
+             mock.patch.object(stock_app, 'build_recommendation_scorecard', side_effect=fake_scorecard):
+            get_provider_mock.return_value.find_us_listings.return_value = ['NVDA']
+            get_provider_mock.return_value.get_price_history.return_value = pd.DataFrame({'Close': [1.1]})
+            response = self.client.get('/api/holdings')
+
+        payload = response.get_json()
+        by_symbol = {h['symbol']: h for h in payload['holdings']}
+        german = by_symbol['NVD.DE']
+        self.assertEqual(german['analysis_symbol'], 'NVDA')
+        self.assertEqual((german['current_price'], german['currency'], german['sector']), (130.0, 'EUR', 'Technology'))
+        self.assertEqual(german['market_value'], 1300.0)
+        self.assertEqual([w['code'] for w in german['warnings']], ['scored_via_underlying'])
+        self.assertEqual(holdings_module.get_holding('NVD.DE')['underlying_symbol'], 'NVDA')
+        self.assertIn('NVD.DE', scored)
+
+        analytics = payload['analytics']
+        # 10 x 130 EUR x 1.1 + 5 x 150 USD = 1430 + 750
+        self.assertEqual(analytics['total_value'], 2180.0)
+        self.assertEqual(analytics['companies'][0]['listings'], ['NVD.DE', 'NVDA'])
+        self.assertEqual(analytics['missing_purchase_dates'], 2)
+
+    def test_underlying_route_validates_and_resets(self):
+        holdings_module.upsert_holding('ABEA.DE', 1, 100.0)
+        with mock.patch.object(stock_app, 'get_provider') as get_provider_mock:
+            get_provider_mock.return_value.lookup_symbol.return_value = None
+            bad = self.client.post('/api/holdings/underlying',
+                                   json={'symbol': 'ABEA.DE', 'underlying_symbol': 'NOPE'})
+            get_provider_mock.return_value.lookup_symbol.return_value = {'symbol': 'GOOGL', 'name': 'Alphabet'}
+            good = self.client.post('/api/holdings/underlying',
+                                    json={'symbol': 'abea.de', 'underlying_symbol': 'googl'})
+        self.assertEqual(bad.status_code, 400)
+        self.assertEqual(good.get_json(), {'symbol': 'ABEA.DE', 'underlying_symbol': 'GOOGL'})
+        self.assertEqual(holdings_module.get_holding('ABEA.DE')['underlying_symbol'], 'GOOGL')
+
+        reset = self.client.post('/api/holdings/underlying', json={'symbol': 'ABEA.DE', 'underlying_symbol': ''})
+        self.assertEqual(reset.status_code, 200)
+        self.assertIsNone(holdings_module.get_holding('ABEA.DE')['underlying_symbol'])
+        missing = self.client.post('/api/holdings/underlying', json={'symbol': 'X.DE', 'underlying_symbol': ''})
+        self.assertEqual(missing.status_code, 404)
+
+    def test_track_record_refresh_only_starts_for_stale_symbols(self):
+        holdings_module.upsert_holding('MU', 1, 100.0)
+        with mock.patch.object(stock_app.track_record_refresh, 'start', return_value=True) as start_mock:
+            response = self.client.post('/api/holdings/track-records/refresh', json={})
+        self.assertEqual(response.status_code, 202)
+        start_mock.assert_called_once_with(['MU'], stock_app.HOLDINGS_PROFILE)
+
+        from label_reliability import save_track_record
+        save_track_record({'symbol': 'MU', 'profile': stock_app.HOLDINGS_PROFILE, 'start_date': '2024-12-08',
+                           'end_date': '2026-12-08', 'steps_evaluated': 1, 'fundamentals_available': True,
+                           'label_performance': {}})
+        with mock.patch.object(stock_app.track_record_refresh, 'start') as start_mock:
+            response = self.client.post('/api/holdings/track-records/refresh', json={})
+        self.assertFalse(response.get_json()['started'])
+        start_mock.assert_not_called()
+
+    def test_journal_routes_add_list_and_delete_user_notes(self):
+        response = self.client.post('/api/journal', json={'symbol': 'mu', 'body': 'Watching HBM pricing'})
+        self.assertEqual(response.status_code, 201)
+        entry = response.get_json()
+        self.assertEqual((entry['symbol'], entry['author'], entry['kind']), ('MU', 'user', 'note'))
+
+        self.assertEqual(self.client.post('/api/journal', json={'body': 'x', 'kind': 'change'}).status_code, 400)
+        self.assertEqual(self.client.post('/api/journal', json={'body': ' '}).status_code, 400)
+
+        entries = self.client.get('/api/journal?symbol=MU').get_json()['entries']
+        self.assertEqual([e['body'] for e in entries], ['Watching HBM pricing'])
+        self.assertEqual(self.client.delete(f'/api/journal/{entry["id"]}').status_code, 200)
+        self.assertEqual(self.client.delete(f'/api/journal/{entry["id"]}').status_code, 404)
+
+    def test_thesis_routes(self):
+        response = self.client.put('/api/theses/mu', json={
+            'thesis': 'HBM demand', 'exit_criteria': 'Gross margin < 35%', 'review_date': '2027-01-15'})
+        self.assertEqual(response.get_json()['thesis']['symbol'], 'MU')
+        self.assertEqual(self.client.put('/api/theses/MU', json={'review_date': 'soon'}).status_code, 400)
+
+        detail = self.client.get('/api/theses/MU').get_json()
+        self.assertEqual(detail['thesis']['exit_criteria'], 'Gross margin < 35%')
+        self.assertEqual(detail['entries'][0]['body'], 'Thesis written.')
+        self.assertEqual(list(self.client.get('/api/theses').get_json()['theses']), ['MU'])
+
+    def test_digest_merges_watchlist_and_isolates_failed_symbols(self):
+        import config
+        import digest as digest_module
+        holdings = [{
+            'symbol': 'NVD.DE', 'analysis_symbol': 'NVDA', 'company_name': 'NVIDIA', 'rating': 'BUY',
+            'total_score': 7.2, 'current_price': 150.0, 'is_fund': False, 'warnings': [], 'track_record': None,
+        }]
+        summary = {'total_value': 1500.0, 'companies': [
+            {'analysis_symbol': 'NVDA', 'weight': 1.0, 'unrealized_pnl_pct': 5.0}]}
+        aapl_row = digest_module.snapshot_row('Apple', 'HOLD', 5.5, {'AAPL': 200.0}, watched=True)
+
+        def watch_row(symbol, track_records, record):
+            if symbol == 'BAD':
+                raise RuntimeError('timeout')
+            return aapl_row
+
+        with mock.patch.object(stock_app, 'build_portfolio_view', return_value=(holdings, summary)), \
+                mock.patch.object(stock_app, '_earnings_calendar', return_value={'next_earnings_date': None}), \
+                mock.patch.object(stock_app, 'build_radar', return_value={'upcoming': []}), \
+                mock.patch.object(stock_app, 'get_portfolio_stocks', return_value=['NVD.DE', 'AAPL', 'BAD']), \
+                mock.patch.object(stock_app, '_watchlist_snapshot_row', side_effect=watch_row), \
+                mock.patch.object(stock_app.digest, 'load_rules', return_value=dict(config.DIGEST_RULES)):
+            result = stock_app.build_digest(save=True)
+
+        snapshot = digest_module.latest_run()['snapshot']['symbols']
+        self.assertEqual(sorted(snapshot), ['AAPL', 'NVDA'])
+        self.assertTrue(snapshot['NVDA']['held'] and snapshot['NVDA']['watched'])
+        self.assertEqual(snapshot['NVDA']['prices'], {'NVD.DE': 150.0})
+        self.assertEqual(result['errors'], [{'symbol': 'BAD', 'error': 'timeout'}])
+        self.assertEqual(result['run_id'], 1)
+
     def test_remove_holding_not_found(self):
         response = self.client.post('/api/holdings/remove', json={'symbol': 'NOPE'})
 

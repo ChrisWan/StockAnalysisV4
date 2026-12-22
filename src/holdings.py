@@ -118,6 +118,31 @@ def set_holding(symbol, shares, cost_basis_per_share, notes=None):
     return get_holding(symbol)
 
 
+def set_underlying(symbol, underlying_symbol):
+    """Record which (US) listing to analyze a holding by; None clears it.
+
+    Used for foreign listings of US companies (e.g. NVD.DE -> NVDA): the
+    holding is priced on its own listing but scored, and its earnings
+    tracked, through the primary listing, where EDGAR fundamentals and
+    options exist. Returns False if the symbol isn't held.
+    """
+    connection = db.get_connection()
+    try:
+        cursor = connection.execute(
+            "UPDATE holdings SET underlying_symbol = ?, updated_at = ? WHERE symbol = ?",
+            (underlying_symbol, datetime.now().isoformat(), symbol),
+        )
+        connection.commit()
+        return cursor.rowcount > 0
+    finally:
+        connection.close()
+
+
+def analysis_symbol(holding):
+    """The symbol to score/research a holding by: its underlying, else itself."""
+    return holding.get('underlying_symbol') or holding['symbol']
+
+
 SYNC_SHARE_TOLERANCE = 1e-6
 SYNC_COST_TOLERANCE = 0.005
 

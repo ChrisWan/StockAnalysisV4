@@ -16,6 +16,20 @@ class HoldingsTests(unittest.TestCase):
         db.DB_FILE = self._original_db_file
         self._temp_dir.cleanup()
 
+    def test_set_underlying_survives_broker_sync_and_drives_analysis_symbol(self):
+        holdings.upsert_holding('NVD.DE', 10, 100.0)
+        self.assertEqual(holdings.analysis_symbol(holdings.get_holding('NVD.DE')), 'NVD.DE')
+
+        self.assertTrue(holdings.set_underlying('NVD.DE', 'NVDA'))
+        holdings.set_holding('NVD.DE', 12, 105.0)
+        holding = holdings.get_holding('NVD.DE')
+        self.assertEqual((holding['underlying_symbol'], holding['shares']), ('NVDA', 12))
+        self.assertEqual(holdings.analysis_symbol(holding), 'NVDA')
+
+        self.assertTrue(holdings.set_underlying('NVD.DE', None))
+        self.assertIsNone(holdings.get_holding('NVD.DE')['underlying_symbol'])
+        self.assertFalse(holdings.set_underlying('NOPE.DE', 'X'))
+
     def test_upsert_creates_new_holding(self):
         result = holdings.upsert_holding('AAPL', 10, 150.0, purchase_date='2026-01-01')
 

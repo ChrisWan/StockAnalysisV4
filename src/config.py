@@ -11,6 +11,17 @@ PORTFOLIO_FILE = os.path.join(BASE_DIR, 'portfolio.json')
 SECTOR_BENCHMARKS_FILE = os.path.join(BASE_DIR, 'sector_benchmarks.json')
 STOCK_CACHE_DIR = os.path.join(BASE_DIR, 'cache', 'stocks')
 DB_FILE = os.path.join(BASE_DIR, 'analysis.db')
+DIGEST_RULES_FILE = os.path.join(BASE_DIR, 'digest_rules.json')
+
+# Digest thresholds; digest_rules.json at the repo root overrides any of them.
+DIGEST_RULES = {
+    'score_change': 1.0,        # scorecard points (0-10) between runs
+    'price_move_pct': 10.0,     # listing price change between runs
+    'earnings_days': 7,         # flag reports this close
+    'max_weight': 0.15,         # company share of the portfolio
+    'drawdown_pct': 20.0,       # loss from cost basis
+    'include_watchlist': True,
+}
 
 CACHE_MAX_AGE_DAYS = 30
 CACHE_MAX_FILES = 100

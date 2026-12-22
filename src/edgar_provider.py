@@ -22,6 +22,7 @@ LOGGER = logging.getLogger(__name__)
 
 TICKER_MAP_URL = 'https://www.sec.gov/files/company_tickers.json'
 COMPANY_FACTS_URL = 'https://data.sec.gov/api/xbrl/companyfacts/CIK{cik:010d}.json'
+SUBMISSIONS_URL = 'https://data.sec.gov/submissions/CIK{cik:010d}.json'
 REQUEST_TIMEOUT = 30
 
 # XBRL concept names in preference order for each metric we compute.
@@ -383,6 +384,21 @@ class EdgarFundamentalsProvider:
         with self._lock:
             self._facts_cache[cik] = facts
         return facts
+
+    def get_earnings_release_dates(self, symbol):
+        """Filing dates of 8-Ks with item 2.02 (results of operations), oldest first.
+
+        Only covers domestic filers: foreign private issuers (TSM, NVO, ...)
+        report on 6-K, which has no item code to tell results from other news.
+        """
+        cik = self._cik_for_symbol(symbol)
+        if cik is None:
+            raise LookupError(f'{symbol!r} not found in SEC EDGAR (not US-listed?)')
+        recent = self._get_json(SUBMISSIONS_URL.format(cik=cik))['filings']['recent']
+        return sorted({
+            filed for filed, form, items in zip(recent['filingDate'], recent['form'], recent['items'])
+            if form == '8-K' and '2.02' in (items or '')
+        })
 
     def get_fundamentals(self, symbol, current_price=None, as_of=None, splits=None):
         facts = self.get_company_facts(symbol)

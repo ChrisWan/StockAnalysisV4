@@ -14,6 +14,12 @@ Flask-based stock analysis dashboard that combines on-demand market data, peer-r
 - Shows the next earnings date and EPS/revenue estimates for the selected stock, cached for 24 hours since these rarely change day to day.
 - Records each day's scorecard per symbol/profile and flags when a rating has changed since it was last checked - shown per stock when you open it, per position on the Holdings tab, and in-app for the whole Watchlist at once via a "Check for Changes" button (auto-run once on page load).
 - Tracks a separate **Holdings** list (what you actually own - shares, average cost basis) alongside the **Watchlist**, with live unrealized P&L and current rating per position.
+- Analyzes Holdings as a **portfolio**: total value and P&L in USD (EUR and other listings converted at Yahoo FX rates), look-through by company (NVD.DE and NVDA count as one NVIDIA position), sector / rating / currency exposure, top-5 weight and effective number of positions (1/HHI). Foreign listings of US companies are found automatically by company name and **scored via the US listing** (EDGAR fundamentals, options, earnings history) while priced on the listing you hold; the link button per position overrides the mapping.
+- Flags **data-quality problems** per position before you rely on a number: missing price, cost basis far from the price (split/currency mismatch?), a ticker whose Yahoo names disagree or look like a fund, foreign listings with Yahoo-only fundamentals, implausible P/E, extreme growth figures, stale prices and incomplete Yahoo data.
+- Shows an **earnings radar** for Holdings: who reports in the next 14-90 days, how the stock moved after its past reports (SEC 8-K item 2.02 dates, close before -> close after), the move options price in (ATM straddle), and that move times the company's weight.
+- Gives each position's current label a **track record**: a 2-year backtest per symbol shows how often and how much the stock rose after the same label, compared with its average across all labels (verdict: supported / mixed / contradicted / too few signals). Computed on demand in the background and stored per symbol.
+- Keeps an investment **journal** (Journal tab): per company a thesis (why you own or watch it, what would change your mind, a review date) and one timeline of your notes, Claude's reviews and detected changes. Thesis edits keep the previous version on the timeline.
+- Runs a **digest** of holdings and watchlist: what changed since the last saved run (label or score moves, price moves, new data warnings, track-record flips, earnings reported) and what needs attention now (earnings within 7 days, position above 15%, drawdown beyond 20% from cost, bearish label on a holding, thesis review due, holdings without a thesis). Thresholds live in `config.DIGEST_RULES` and can be overridden in `digest_rules.json`. Saved runs write their changes onto each company's timeline. Built for recurring, partly automated reviews: `scripts/analyze.py digest --save` plus the `portfolio-digest` Claude skill.
 - Charts your Holdings' value over time against a benchmark (default SPY) using a dollar-value "shadow portfolio" - the same dollars invested in the benchmark on each position's actual purchase date - so multiple positions bought on different dates don't distort the comparison.
 - Lets you **backtest** the recommendation scorecard against history for a chosen symbol and date range, using point-in-time SEC EDGAR data (not today's restated numbers) to avoid lookahead bias, and reports win rate / average forward return per label plus an equity curve.
 - For a stock currently rated BUY/STRONG BUY, shows liquid, near-the-money, near-term **cash-secured put candidates** (strike, premium, breakeven, annualized yield) you could sell to open - premium collected now, with the strike as your entry price if assigned. Premium, breakeven, and yield are net of a modeled $1.00 IBKR commission (IBKR Pro Fixed/Lite, 1 contract) for USD contracts, and candidates where the commission would eat more than 25% of the premium are filtered out.
@@ -35,6 +41,12 @@ Stock AnalysisV4/
 │   ├── backtest.py          # Historical scorecard replay + persistence
 │   ├── history.py           # Recommendation history + rating-change detection (SQLite)
 │   ├── holdings.py          # Holdings (owned positions) persistence (SQLite)
+│   ├── portfolio_analytics.py # Portfolio totals, look-through weights, exposures, concentration (USD base)
+│   ├── data_quality.py      # Plausibility warnings per holding
+│   ├── earnings_radar.py    # Upcoming earnings, past reactions, implied moves, portfolio impact
+│   ├── label_reliability.py # Per-symbol label track records (stored backtests) + background refresh
+│   ├── journal.py           # Theses and the journal timeline (SQLite)
+│   ├── digest.py            # Snapshots, change detection vs. the last run, attention rules
 │   ├── performance.py       # Holdings vs. benchmark (shadow-portfolio comparison)
 │   ├── portfolio.py         # Watchlist JSON persistence
 │   ├── storage.py           # On-disk stock snapshots
@@ -223,8 +235,8 @@ Run the tests with `uv run pytest`.
 
 ### `analysis.db`
 
-- SQLite database (stdlib `sqlite3`, no separate server) holding three tables: `holdings` (owned positions), `recommendation_history` (one row per symbol/day/profile, used for rating-change detection), and `backtest_results` (persisted backtest reports).
-- Created automatically on first run; schema creation is idempotent, no migration framework.
+- SQLite database (stdlib `sqlite3`, no separate server) holding seven tables: `holdings` (owned positions, incl. the US listing each is scored by), `recommendation_history` (one row per symbol/day/profile, used for rating-change detection), `backtest_results` (persisted backtest reports from the Backtesting tab), `label_track_records` (latest 2-year label statistics per symbol/profile), `theses` (one per company), `journal_entries` (the timeline: notes, reviews, thesis changes, detected changes) and `digest_runs` (each saved digest's snapshot and result, the baseline for the next one).
+- Created automatically on first run; schema creation is idempotent, no migration framework. Columns added later (`db.ADDED_COLUMNS`) are added to existing databases with `ALTER TABLE` on connect.
 
 ## Important Limitations
 
@@ -233,7 +245,9 @@ Run the tests with `uv run pytest`.
 - Holdings track a simple aggregate position per symbol (total shares + weighted-average cost basis), not lot-level tax accounting.
 - Benchmarks depend on a hard-coded representative stock list rather than a dynamic market universe.
 - Backtests use today's sector benchmarks for every historical evaluation date - see the Backtesting section above.
-- Automated tests (147, one file per module under `tests/`) cover benchmark math, the recommendation scorecard, JSON error responses, provider fallback/composition, SQLite-backed holdings/history/backtest persistence, and the no-lookahead-bias guarantee for both technical indicators and point-in-time EDGAR fundamentals.
+- Yahoo calls are serialized process-wide (yfinance's shared crumb breaks under concurrency), so loading Holdings is bounded by Yahoo round trips: about a minute for ~40 positions uncached, near-instant within the 1-hour cache.
+- Earnings-reaction history needs 8-K filings, so foreign private issuers (TSM, NVO - they file 6-K) show the options-implied move only.
+- Automated tests (250, one file per module under `tests/`) cover benchmark math, the recommendation scorecard, JSON error responses, provider fallback/composition, SQLite-backed holdings/history/backtest persistence, and the no-lookahead-bias guarantee for both technical indicators and point-in-time EDGAR fundamentals.
 - Flask now defaults to `127.0.0.1:5000` with debug mode off unless `FLASK_HOST`, `FLASK_PORT`, or `FLASK_DEBUG` are set.
 
 ## Dependencies

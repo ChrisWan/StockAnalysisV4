@@ -119,6 +119,38 @@ class YahooPriceHistoryAdjustmentTests(unittest.TestCase):
         self.assertEqual(splits, [(date(2026, 3, 20), 1.5), (date(2026, 7, 17), 1.5)])
 
 
+class YahooListingAndOptionsTests(unittest.TestCase):
+    def test_us_listings_need_an_exact_company_name_match_on_a_us_exchange(self):
+        ticker = mock.Mock(info={'longName': 'Alphabet Inc.'})
+        search = mock.Mock(quotes=[
+            {'symbol': 'GOOG', 'exchange': 'NMS', 'quoteType': 'EQUITY', 'longname': 'Alphabet Inc.'},
+            {'symbol': 'ABEA.DE', 'exchange': 'GER', 'quoteType': 'EQUITY', 'longname': 'Alphabet Inc.'},
+            {'symbol': 'TSLA', 'exchange': 'NMS', 'quoteType': 'EQUITY', 'longname': 'Tesla, Inc.'},
+            {'symbol': 'GOOGL', 'exchange': 'NMS', 'quoteType': 'EQUITY', 'longname': 'Alphabet Inc'},
+            {'symbol': 'GOOGX', 'exchange': 'NMS', 'quoteType': 'MUTUALFUND', 'longname': 'Alphabet Inc.'},
+        ])
+        with mock.patch.object(data_providers.yf, 'Ticker', return_value=ticker), \
+             mock.patch.object(data_providers.yf, 'Search', return_value=search):
+            listings = data_providers.YahooFinanceProvider().find_us_listings('ABEA.DE')
+        self.assertEqual(listings, ['GOOG', 'GOOGL'])
+
+    def test_implied_move_uses_nearest_strike_and_falls_back_to_last_trade(self):
+        ticker = mock.Mock(info={'currentPrice': 101.0}, options=('2026-12-11', '2026-12-18', '2027-01-15'))
+        ticker.option_chain.return_value = mock.Mock(
+            calls=pd.DataFrame({'strike': [95.0, 100.0, 105.0], 'bid': [0.0, 4.0, 0.0],
+                                'ask': [0.0, 6.0, 0.0], 'lastPrice': [8.0, 4.5, 2.0]}),
+            puts=pd.DataFrame({'strike': [95.0, 100.0, 105.0], 'bid': [0.0, 0.0, 0.0],
+                               'ask': [0.0, 0.0, 0.0], 'lastPrice': [1.0, 6.1, 7.0]}),
+        )
+        with mock.patch.object(data_providers.yf, 'Ticker', return_value=ticker):
+            move = data_providers.YahooFinanceProvider().get_implied_move('MU', '2026-12-17')
+
+        ticker.option_chain.assert_called_once_with('2026-12-18')
+        # call mid (4+6)/2 = 5.0, put last trade 6.1 -> 11.1 / 101 = 11.0%
+        self.assertEqual(move, {'expiration': '2026-12-18', 'strike': 100.0, 'straddle': 11.1,
+                                'implied_move_pct': 11.0, 'premium_source': 'last_trade'})
+
+
 class ProviderFactoryTests(unittest.TestCase):
     def test_yahoo_choice_returns_yahoo_provider(self):
         with mock.patch.dict(os.environ, {'DATA_PROVIDER': 'yahoo'}):

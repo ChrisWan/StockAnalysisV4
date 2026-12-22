@@ -8,6 +8,8 @@ scoring, benchmarks, charts, portfolio and storage.
 
 import logging
 import os
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
 import pandas as pd
@@ -26,15 +28,21 @@ from config import (
     SCORING_PROFILES,
 )
 from data_providers import get_provider, run_with_retries
+from data_quality import FUND_QUOTE_TYPES, check_fundamentals, check_listing, check_position, is_us_symbol
+import digest
+from earnings_radar import DEFAULT_WINDOW_DAYS, build_radar
 from indicators import (
     build_technical_momentum_summary,
     calculate_technical_indicators,
     get_technical_recommendation,
 )
 from history import detect_rating_change, get_recommendation_history, record_recommendation
-from holdings import get_holdings, remove_holding, upsert_holding
+from holdings import analysis_symbol, get_holdings, remove_holding, set_underlying, upsert_holding
 from ibkr_portfolio import IBKRConnectionError, sync_holdings_from_ibkr
+import journal
+from label_reliability import TrackRecordRefresh, get_track_records, is_fresh, track_record_for
 from performance import compute_holdings_performance
+from portfolio_analytics import fx_rates_to_base, summarize
 from portfolio import get_portfolio_stocks, load_portfolio, save_portfolio
 from scoring import build_recommendation_scorecard, calculate_fundamental_analysis
 from storage import describe_age, load_stock_snapshot, save_stock_snapshot
@@ -147,12 +155,13 @@ def fetch_single_stock_data(symbol):
         return last_fetch_meta[symbol]
 
 
-def _fetch_and_score_symbol(symbol, profile_name):
+def _fetch_and_score_symbol(symbol, profile_name, record=True):
     """Fetch, score, and record today's rating for one symbol.
 
     Shared by the single-stock view, Holdings enrichment, and the
     watchlist change-check endpoint so the fetch->score->record pipeline
-    is defined once.
+    is defined once. record=False leaves the rating history untouched
+    (CLI reads of the real holdings).
     """
     fetch_status = fetch_single_stock_data(symbol)
 
@@ -169,7 +178,8 @@ def _fetch_and_score_symbol(symbol, profile_name):
     )
 
     rating_change = detect_rating_change(symbol, profile_name, scorecard['label'])
-    record_recommendation(symbol, profile_name, scorecard)
+    if record:
+        record_recommendation(symbol, profile_name, scorecard)
 
     return {
         'fetch_status': fetch_status,
@@ -269,10 +279,14 @@ def get_stock_earnings(symbol):
     portfolio_stocks = get_portfolio_stocks()
     if symbol not in portfolio_stocks:
         return jsonify({'error': 'Stock not found in portfolio'}), 404
+    return jsonify(_earnings_calendar(symbol))
 
+
+def _earnings_calendar(symbol):
+    """Earnings calendar through the shared 24h cache; a failure yields empty fields."""
     if (symbol in earnings_cache and symbol in earnings_cache_updated and
             (datetime.now() - earnings_cache_updated[symbol]).total_seconds() < EARNINGS_CACHE_SECONDS):
-        return jsonify(earnings_cache[symbol])
+        return earnings_cache[symbol]
 
     try:
         earnings_data = get_provider().get_earnings_calendar(symbol)
@@ -289,7 +303,7 @@ def get_stock_earnings(symbol):
 
     earnings_cache[symbol] = earnings_data
     earnings_cache_updated[symbol] = datetime.now()
-    return jsonify(earnings_data)
+    return earnings_data
 
 
 @app.route('/api/stock/<symbol>/options')
@@ -460,21 +474,94 @@ def _clear_stock_caches(symbol):
 
 
 HOLDINGS_PROFILE = 'balanced'
+HOLDINGS_ENRICH_WORKERS = 8
+
+# Foreign listings with no US listing found (ETFs, non-US companies): not
+# searched again until restart, since each search is a network round trip.
+_underlying_misses = set()
+fx_cache = {}
+radar_cache = {}
+track_record_refresh = TrackRecordRefresh()
 
 
-def _enrich_holding(holding):
-    """Add live price, P&L, and current rating to a stored holding row."""
+def _resolve_underlying(holding, held_symbols=()):
+    """Find and store the US listing of a foreign-listed holding, once.
+
+    For multi-class companies a class already held is preferred (ABEA.DE ->
+    GOOGL when GOOGL is held), so both lines count as one company.
+    """
     symbol = holding['symbol']
+    if holding.get('underlying_symbol') or is_us_symbol(symbol) or symbol in _underlying_misses:
+        return holding.get('underlying_symbol')
+    try:
+        candidates = get_provider().find_us_listings(symbol)
+    except Exception as error:
+        LOGGER.info("US listing lookup failed for %s: %s", symbol, error)
+        return None
+    held = [c for c in candidates if c in held_symbols]
+    underlying = (held or candidates or [None])[0]
+    if underlying:
+        set_underlying(symbol, underlying)
+        holding['underlying_symbol'] = underlying
+    else:
+        _underlying_misses.add(symbol)
+    return underlying
+
+
+def _listing_price(symbol):
+    metrics = fundamental_cache.get(symbol, {})
+    price = metrics.get('current_price') or metrics.get('previous_close')
+    if price is None:
+        history = data_cache.get(symbol, pd.DataFrame())
+        column = 'Split Close' if 'Split Close' in history else 'Close'
+        if not history.empty and column in history:
+            price = float(history[column].iloc[-1])
+    return price
+
+
+def _enrich_holding(holding, track_records=None, record=True, held_symbols=()):
+    """Add live price, P&L, rating, data-quality warnings and track record to a holding.
+
+    Price and P&L come from the held listing; the rating, fundamentals and
+    track record from the analysis symbol (the US listing when one exists).
+    """
+    holding = dict(holding)
+    _resolve_underlying(holding, held_symbols)
+    symbol = holding['symbol']
+    analysis = analysis_symbol(holding)
     shares = holding['shares']
     cost_basis = holding['cost_basis_per_share']
 
     enriched = dict(holding)
+    enriched['analysis_symbol'] = analysis
     enriched['cost_total'] = round(shares * cost_basis, 2)
 
-    result = _fetch_and_score_symbol(symbol, HOLDINGS_PROFILE)
+    if analysis != symbol:
+        fetch_single_stock_data(symbol)
+    result = _fetch_and_score_symbol(analysis, HOLDINGS_PROFILE, record=record)
     enriched['fetch_status'] = result['fetch_status']
 
-    current_price = result['fundamental_metrics'].get('current_price')
+    listing_metrics = fundamental_cache.get(symbol, {})
+    analysis_metrics = result['fundamental_metrics']
+    current_price = _listing_price(symbol)
+    quote_type = (listing_metrics.get('quote_type') or '').upper()
+    is_fund = quote_type in FUND_QUOTE_TYPES
+
+    enriched['currency'] = listing_metrics.get('currency') or 'USD'
+    enriched['quote_type'] = quote_type or None
+    enriched['is_fund'] = is_fund
+    enriched['company_name'] = analysis_metrics.get('company_name') or listing_metrics.get('company_name')
+    enriched['sector'] = analysis_metrics.get('sector') or listing_metrics.get('sector')
+    enriched['industry'] = analysis_metrics.get('industry') or listing_metrics.get('industry')
+    enriched['total_score'] = result['scorecard'].get('total_score')
+
+    history = data_cache.get(symbol, pd.DataFrame())
+    last_price_date = history.index[-1].date() if not history.empty else None
+    enriched['warnings'] = (
+        check_listing(symbol, listing_metrics, holding.get('underlying_symbol'))
+        + check_position(holding, current_price, last_price_date)
+        + check_fundamentals(analysis, analysis_metrics, is_fund=is_fund)
+    )
 
     if current_price is not None:
         market_value = shares * current_price
@@ -492,15 +579,286 @@ def _enrich_holding(holding):
 
     enriched['rating'] = result['scorecard']['label']
     enriched['rating_change'] = result['rating_change']
+    enriched['track_record'] = (
+        None if is_fund or track_records is None
+        else track_record_for(analysis, enriched['rating'], track_records))
 
     return enriched
 
 
+def _fx_rates(currencies):
+    currencies = set(currencies)
+    missing = [c for c in currencies if c not in fx_cache or
+               (datetime.now() - fx_cache[c][1]).total_seconds() >= CACHE_FRESH_SECONDS]
+    if missing:
+        for currency, rate in fx_rates_to_base(missing, get_provider()).items():
+            fx_cache[currency] = (rate, datetime.now())
+    return {c: fx_cache[c][0] for c in currencies if c in fx_cache}
+
+
+def build_portfolio_view(record=True):
+    """Enriched holdings plus the portfolio summary; shared by routes and the CLI."""
+    track_records = get_track_records(HOLDINGS_PROFILE)
+    stored = get_holdings()
+    held_symbols = {holding['symbol'] for holding in stored}
+
+    def enrich(holding):
+        return _enrich_holding(holding, track_records, record=record, held_symbols=held_symbols)
+
+    # Price downloads and EDGAR requests overlap across holdings; Yahoo's
+    # crumb-based calls serialize themselves inside the provider.
+    with ThreadPoolExecutor(max_workers=HOLDINGS_ENRICH_WORKERS) as pool:
+        enriched = list(pool.map(enrich, stored))
+    summary = summarize(enriched, _fx_rates(h['currency'] for h in enriched))
+    summary['missing_purchase_dates'] = sum(1 for h in stored if not h.get('purchase_date'))
+    return enriched, summary
+
+
 @app.route('/api/holdings', methods=['GET'])
 def get_holdings_route():
-    """Get current holdings enriched with live price, P&L, and rating"""
-    enriched_holdings = [_enrich_holding(holding) for holding in get_holdings()]
-    return jsonify({'holdings': enriched_holdings})
+    """Holdings enriched with price, P&L, rating, warnings and track record, plus portfolio analytics"""
+    enriched_holdings, summary = build_portfolio_view()
+    return jsonify({'holdings': enriched_holdings, 'analytics': summary})
+
+
+@app.route('/api/holdings/underlying', methods=['POST'])
+def set_underlying_route():
+    """Set (or with an empty value, reset to auto-detect) the listing a holding is analyzed by.
+
+    Setting it to the holding's own symbol means "analyze this listing as is".
+    """
+    data = request.get_json(silent=True) or {}
+    symbol = (data.get('symbol') or '').upper().strip()
+    underlying = (data.get('underlying_symbol') or '').upper().strip() or None
+    if not symbol:
+        return jsonify({'error': 'Symbol is required'}), 400
+
+    if underlying and underlying != symbol:
+        try:
+            lookup = get_provider().lookup_symbol(underlying)
+        except Exception:
+            lookup = None
+        if not lookup:
+            return jsonify({'error': f'Unknown symbol {underlying}'}), 400
+
+    if not set_underlying(symbol, underlying):
+        return jsonify({'error': 'Holding not found'}), 404
+    _underlying_misses.discard(symbol)
+    radar_cache.clear()
+    return jsonify({'symbol': symbol, 'underlying_symbol': underlying})
+
+
+def build_earnings_radar(window_days, record=True):
+    _, summary = build_portfolio_view(record=record)
+    return build_radar(summary['companies'], get_provider(), window_days=window_days,
+                       calendar_for=_earnings_calendar)
+
+
+@app.route('/api/holdings/earnings-radar', methods=['GET'])
+def earnings_radar_route():
+    """Holdings reporting within ?days= (default 21), with past and implied moves"""
+    try:
+        window_days = int(request.args.get('days', DEFAULT_WINDOW_DAYS))
+    except ValueError:
+        return jsonify({'error': 'days must be an integer'}), 400
+
+    cached = radar_cache.get(window_days)
+    if cached and (datetime.now() - cached[1]).total_seconds() < CACHE_FRESH_SECONDS:
+        return jsonify(cached[0])
+    radar = build_earnings_radar(window_days)
+    radar_cache[window_days] = (radar, datetime.now())
+    return jsonify(radar)
+
+
+def track_record_symbols(only_stale=True):
+    symbols = sorted({analysis_symbol(holding) for holding in get_holdings()})
+    if only_stale:
+        records = get_track_records(HOLDINGS_PROFILE)
+        symbols = [s for s in symbols if s not in records or not is_fresh(records[s])]
+    return symbols
+
+
+@app.route('/api/holdings/track-records/refresh', methods=['POST'])
+def refresh_track_records_route():
+    """Start a background backtest of each holding's label history (stale ones only by default)"""
+    data = request.get_json(silent=True) or {}
+    symbols = track_record_symbols(only_stale=not data.get('all', False))
+    if not symbols:
+        return jsonify({'started': False, 'message': 'All track records are up to date.',
+                        **track_record_refresh.status()})
+    started = track_record_refresh.start(symbols, HOLDINGS_PROFILE)
+    status_code = 202 if started else 409
+    return jsonify({'started': started, 'symbols': symbols, **track_record_refresh.status()}), status_code
+
+
+@app.route('/api/holdings/track-records/status', methods=['GET'])
+def track_records_status_route():
+    return jsonify(track_record_refresh.status())
+
+
+_digest_lock = threading.Lock()
+
+
+def _holding_snapshot_rows(holdings, summary):
+    by_company = {}
+    for holding in holdings:
+        by_company.setdefault(holding['analysis_symbol'], []).append(holding)
+    companies = {c['analysis_symbol']: c for c in summary.get('companies', [])}
+    rows = {}
+    for symbol, listings in by_company.items():
+        first = listings[0]
+        company = companies.get(symbol, {})
+        track = first.get('track_record')
+        is_fund = bool(first.get('is_fund'))
+        rows[symbol] = digest.snapshot_row(
+            first.get('company_name') or symbol, first.get('rating'), first.get('total_score'),
+            {h['symbol']: h.get('current_price') for h in listings},
+            warnings=[(h['symbol'], w) for h in listings for w in h.get('warnings', [])],
+            held=True, is_fund=is_fund,
+            weight=company.get('weight'), pnl_pct=company.get('unrealized_pnl_pct'),
+            track_verdict=track.get('verdict') if track else None,
+            next_earnings_date=None if is_fund else _earnings_calendar(symbol).get('next_earnings_date'),
+        )
+    return rows
+
+
+def _watchlist_snapshot_row(symbol, track_records, record):
+    result = _fetch_and_score_symbol(symbol, HOLDINGS_PROFILE, record=record)
+    metrics = result['fundamental_metrics']
+    label = result['scorecard']['label']
+    track = track_record_for(symbol, label, track_records)
+    return digest.snapshot_row(
+        metrics.get('company_name') or symbol, label, result['scorecard'].get('total_score'),
+        {symbol: _listing_price(symbol)},
+        warnings=[(symbol, w) for w in check_fundamentals(symbol, metrics)],
+        watched=True, track_verdict=track['verdict'] if track else None,
+        next_earnings_date=_earnings_calendar(symbol).get('next_earnings_date'),
+    )
+
+
+def build_digest(save=False, include_watchlist=None):
+    """Snapshot holdings and watchlist, compare with the last saved digest; shared by routes and the CLI.
+
+    save=True stores the run, journals its changes and records today's ratings.
+    """
+    rules = digest.load_rules()
+    if include_watchlist is None:
+        include_watchlist = rules['include_watchlist']
+
+    holdings, summary = build_portfolio_view(record=save)
+    holding_rows = _holding_snapshot_rows(holdings, summary)
+    listing_to_company = {h['symbol']: h['analysis_symbol'] for h in holdings}
+
+    watchlist_rows, errors = {}, []
+    if include_watchlist:
+        track_records = get_track_records(HOLDINGS_PROFILE)
+        to_score = []
+        for symbol in sorted(get_portfolio_stocks()):
+            company = listing_to_company.get(symbol, symbol)
+            if company in holding_rows:
+                holding_rows[company]['watched'] = True
+            else:
+                to_score.append(symbol)
+
+        def score(symbol):
+            try:
+                return symbol, _watchlist_snapshot_row(symbol, track_records, save), None
+            except Exception as error:
+                LOGGER.warning("Digest could not score watchlist symbol %s: %s", symbol, error)
+                return symbol, None, str(error)
+
+        with ThreadPoolExecutor(max_workers=HOLDINGS_ENRICH_WORKERS) as pool:
+            for symbol, row, error in pool.map(score, to_score):
+                if row:
+                    watchlist_rows[symbol] = row
+                else:
+                    errors.append({'symbol': symbol, 'error': error})
+
+    errors.extend({'symbol': e['symbol'], 'error': e['reason']} for e in summary.get('excluded', []))
+    radar = build_radar(summary.get('companies', []), get_provider(), window_days=rules['earnings_days'],
+                        calendar_for=_earnings_calendar)
+    implied_moves = {e['analysis_symbol']: e['implied_move']['implied_move_pct']
+                     for e in radar['upcoming'] if e.get('implied_move')}
+
+    snapshot = digest.build_snapshot(holding_rows, watchlist_rows, summary)
+    return digest.run(snapshot, journal.get_theses(), rules, implied_moves, save=save, errors=errors)
+
+
+@app.route('/api/digest', methods=['GET'])
+def latest_digest_route():
+    """The last saved digest and the list of recent runs"""
+    latest = digest.latest_run()
+    return jsonify({'latest': latest['result'] if latest else None, 'runs': digest.list_runs(10)})
+
+
+@app.route('/api/digest/run', methods=['POST'])
+def run_digest_route():
+    """Run a digest now (saved unless {"save": false}); takes about a minute uncached"""
+    data = request.get_json(silent=True) or {}
+    if not _digest_lock.acquire(blocking=False):
+        return jsonify({'error': 'A digest is already running.'}), 409
+    try:
+        return jsonify(build_digest(save=bool(data.get('save', True))))
+    finally:
+        _digest_lock.release()
+
+
+@app.route('/api/journal', methods=['GET'])
+def journal_entries_route():
+    """Journal timeline, newest first: ?symbol= for one company, ?portfolio=1 for portfolio-level entries"""
+    try:
+        limit = min(int(request.args.get('limit', 50)), 500)
+    except ValueError:
+        return jsonify({'error': 'limit must be an integer'}), 400
+    entries = journal.get_entries(
+        symbol=request.args.get('symbol') or None, limit=limit,
+        portfolio_only=request.args.get('portfolio') == '1')
+    return jsonify({'entries': entries})
+
+
+@app.route('/api/journal', methods=['POST'])
+def add_journal_entry_route():
+    data = request.get_json(silent=True) or {}
+    kind = data.get('kind') or 'note'
+    if kind not in ('note', 'review'):
+        return jsonify({'error': 'kind must be note or review'}), 400
+    try:
+        entry = journal.add_entry(data.get('body'), symbol=data.get('symbol'), author='user', kind=kind)
+    except ValueError as error:
+        return jsonify({'error': str(error)}), 400
+    return jsonify(entry), 201
+
+
+@app.route('/api/journal/<int:entry_id>', methods=['DELETE'])
+def delete_journal_entry_route(entry_id):
+    """Delete one of the user's own entries; app and Claude entries stay as history"""
+    if not journal.delete_entry(entry_id, author='user'):
+        return jsonify({'error': 'Entry not found or not deletable'}), 404
+    return jsonify({'deleted': entry_id})
+
+
+@app.route('/api/theses', methods=['GET'])
+def theses_route():
+    theses = journal.get_theses()
+    return jsonify({'theses': theses, 'reviews_due': journal.reviews_due(theses)})
+
+
+@app.route('/api/theses/<symbol>', methods=['GET'])
+def thesis_route(symbol):
+    return jsonify({'symbol': symbol.upper(), 'thesis': journal.get_thesis(symbol),
+                    'entries': journal.get_entries(symbol, limit=20)})
+
+
+@app.route('/api/theses/<symbol>', methods=['PUT'])
+def set_thesis_route(symbol):
+    """Write a thesis; sending every field empty clears it"""
+    data = request.get_json(silent=True) or {}
+    try:
+        thesis = journal.set_thesis(symbol, data.get('thesis'), data.get('exit_criteria'),
+                                    data.get('review_date'), author='user')
+    except ValueError as error:
+        return jsonify({'error': str(error)}), 400
+    return jsonify({'symbol': symbol.upper(), 'thesis': thesis})
 
 
 @app.route('/api/holdings/add', methods=['POST'])
@@ -587,6 +945,7 @@ def ibkr_sync_route():
     if apply:
         for position in result['add'] + result['update']:
             _clear_stock_caches(position['symbol'])
+        radar_cache.clear()
     return jsonify(result)
 
 

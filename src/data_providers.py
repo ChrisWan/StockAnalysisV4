@@ -1,12 +1,14 @@
 """Market data providers behind a common interface.
 
 All external market-data access goes through a DataProvider so the backing
-service (Yahoo Finance today, Interactive Brokers later) can be swapped
-without touching analysis or route code. Use get_provider()/set_provider()
-to access or replace the active provider.
+service can be swapped without touching analysis or route code. Use
+get_provider()/set_provider() to access or replace the active provider.
 """
 
+import functools
 import logging
+import re
+import threading
 import time
 from datetime import date
 from typing import Optional, Protocol
@@ -91,6 +93,21 @@ class DataProvider(Protocol):
         """Near-the-money, near-term, liquid cash-secured put candidates."""
         ...
 
+    def find_us_listings(self, symbol: str) -> list:
+        """US-exchange tickers of the same company as a foreign listing, best match first.
+
+        Several for multi-class companies (GOOG, GOOGL; BRK-B, BRK-A).
+        """
+        ...
+
+    def get_earnings_release_dates(self, symbol: str) -> list:
+        """ISO dates of past earnings releases, oldest first ([] if unknown)."""
+        ...
+
+    def get_implied_move(self, symbol: str, after_date: str) -> Optional[dict]:
+        """ATM straddle on the first expiration on/after after_date, as a % move."""
+        ...
+
 
 def _extract_fundamental_metrics(symbol, info):
     """Extract key fundamental metrics from Yahoo Finance info."""
@@ -140,6 +157,11 @@ def _extract_fundamental_metrics(symbol, info):
 
         # Company Information
         metrics['company_name'] = info.get('longName', info.get('shortName', None))
+        metrics['short_name'] = info.get('shortName', None)
+        metrics['quote_type'] = info.get('quoteType', None)
+        metrics['exchange'] = info.get('exchange', None)
+        metrics['currency'] = info.get('currency', None)
+        metrics['financial_currency'] = info.get('financialCurrency', None)
         metrics['sector'] = info.get('sector', None)
         metrics['industry'] = info.get('industry', None)
         metrics['country'] = info.get('country', None)
@@ -294,6 +316,13 @@ def parse_earnings_calendar(calendar, today=None):
     }
 
 
+US_EXCHANGES = {'NMS', 'NGM', 'NCM', 'NYQ', 'ASE', 'PCX', 'BTS'}
+
+
+def _normalize_company_name(name):
+    return re.sub(r'[^a-z0-9]', '', name.lower())
+
+
 def fetch_splits(provider, symbol):
     """Split history, or [] when the provider can't supply it."""
     try:
@@ -304,13 +333,31 @@ def fetch_splits(provider, symbol):
         return []
 
 
+# yfinance shares one cookie/crumb session per process. Concurrent calls
+# (info, statements, options, even price downloads) invalidate each other's
+# crumb: Yahoo answers 401 "Invalid Crumb" and yfinance silently returns
+# partial info (no sector, shortName only), which changed holdings' ratings
+# when they were enriched in parallel. All Yahoo calls are serialized; only
+# non-Yahoo work (EDGAR, scoring) overlaps.
+_YAHOO_CRUMB_LOCK = threading.RLock()
+
+
+def _crumb_serialized(method):
+    @functools.wraps(method)
+    def wrapper(*args, **kwargs):
+        with _YAHOO_CRUMB_LOCK:
+            return method(*args, **kwargs)
+    return wrapper
+
+
 class YahooFinanceProvider:
     """DataProvider backed by Yahoo Finance via yfinance."""
 
     name = 'yahoo'
 
+    @_crumb_serialized
     def get_price_history(self, symbol, days=300):
-        data = yf.download(symbol, period=f'{days}d', interval='1d', auto_adjust=False)
+        data = yf.download(symbol, period=f'{days}d', interval='1d', auto_adjust=False, threads=False)
         # yf.download returns MultiIndex columns like ('Close', 'SPY') even
         # for a single symbol; flatten to match the documented flat
         # Open/High/Low/Close/Volume contract every caller relies on.
@@ -329,10 +376,12 @@ class YahooFinanceProvider:
             data = data.drop(columns='Adj Close')
         return data.dropna()
 
+    @_crumb_serialized
     def get_splits(self, symbol):
         splits = yf.Ticker(symbol).splits
         return [(timestamp.date(), float(ratio)) for timestamp, ratio in splits.items() if ratio]
 
+    @_crumb_serialized
     def get_fundamentals(self, symbol):
         ticker = yf.Ticker(symbol)
         info = ticker.info
@@ -344,6 +393,7 @@ class YahooFinanceProvider:
             return basic_metrics
         return enhanced_metrics
 
+    @_crumb_serialized
     def get_benchmark_metrics(self, symbol):
         info = yf.Ticker(symbol).info
         return {
@@ -354,6 +404,7 @@ class YahooFinanceProvider:
             'profit_margin': info.get('profitMargins'),
         }
 
+    @_crumb_serialized
     def lookup_symbol(self, symbol):
         info = yf.Ticker(symbol).info
         if not info or 'symbol' not in info:
@@ -363,10 +414,12 @@ class YahooFinanceProvider:
             'name': info.get('longName', info.get('shortName', symbol)),
         }
 
+    @_crumb_serialized
     def get_earnings_calendar(self, symbol):
         calendar = yf.Ticker(symbol).calendar
         return parse_earnings_calendar(calendar)
 
+    @_crumb_serialized
     def get_put_options(self, symbol, current_price=None):
         ticker = yf.Ticker(symbol)
         if current_price is None:
@@ -452,6 +505,62 @@ class YahooFinanceProvider:
         candidates.sort(key=lambda c: (c['days_to_expiry'], -c['strike']))
         return candidates
 
+    @_crumb_serialized
+    def find_us_listings(self, symbol):
+        info = yf.Ticker(symbol).info or {}
+        name = info.get('longName')
+        if not name:
+            return []
+        wanted = _normalize_company_name(name)
+        # Search ranks loosely related popular tickers too (TSLA shows up for
+        # most queries), so only an exact company-name match counts.
+        return [
+            quote['symbol'] for quote in yf.Search(name, max_results=10).quotes
+            if quote.get('quoteType') == 'EQUITY' and quote.get('exchange') in US_EXCHANGES
+            and _normalize_company_name(quote.get('longname') or '') == wanted
+        ]
+
+    def get_earnings_release_dates(self, symbol):
+        return []
+
+    @_crumb_serialized
+    def get_implied_move(self, symbol, after_date):
+        ticker = yf.Ticker(symbol)
+        expirations = [e for e in ticker.options if e >= after_date]
+        if not expirations:
+            return None
+        info = ticker.info or {}
+        price = info.get('currentPrice') or info.get('regularMarketPrice') or info.get('previousClose')
+        if not price:
+            return None
+
+        expiration = expirations[0]
+        chain = ticker.option_chain(expiration)
+        strikes = set(chain.calls['strike']) & set(chain.puts['strike'])
+        if not strikes:
+            return None
+        strike = min(strikes, key=lambda k: abs(k - price))
+
+        def straddle_leg(frame):
+            row = frame[frame['strike'] == strike].iloc[0]
+            bid, ask, last = (row.get('bid') or 0), (row.get('ask') or 0), (row.get('lastPrice') or 0)
+            # Free Yahoo chains often report bid/ask as 0 (see get_put_options).
+            if bid > 0 and ask > 0:
+                return (bid + ask) / 2, 'mid'
+            return last, 'last_trade'
+
+        call, call_source = straddle_leg(chain.calls)
+        put, put_source = straddle_leg(chain.puts)
+        if call <= 0 or put <= 0:
+            return None
+        return {
+            'expiration': expiration,
+            'strike': float(strike),
+            'straddle': round(call + put, 2),
+            'implied_move_pct': round((call + put) / price * 100, 1),
+            'premium_source': 'mid' if call_source == put_source == 'mid' else 'last_trade',
+        }
+
     def _extract_enhanced_growth_metrics(self, ticker):
         """Extract enhanced growth metrics from quarterly statements."""
         try:
@@ -501,6 +610,19 @@ class CompositeProvider:
 
     def get_put_options(self, symbol, current_price=None):
         return self.market.get_put_options(symbol, current_price=current_price)
+
+    def find_us_listings(self, symbol):
+        return self.market.find_us_listings(symbol)
+
+    def get_implied_move(self, symbol, after_date):
+        return self.market.get_implied_move(symbol, after_date)
+
+    def get_earnings_release_dates(self, symbol):
+        try:
+            return self.edgar.get_earnings_release_dates(symbol)
+        except Exception as error:
+            LOGGER.info("No EDGAR earnings release dates for %s (%s)", symbol, error)
+            return self.market.get_earnings_release_dates(symbol)
 
     def get_fundamentals(self, symbol):
         try:

@@ -9,7 +9,7 @@ use it. This file exists to save you from re-discovering things the hard way.
 ```bash
 uv sync                              # installs deps + pins Python 3.13 (see .python-version)
 uv run python src/app.py             # or: uv run --env-file .env python src/app.py
-uv run pytest                        # 175 tests, ~2s, no network calls
+uv run pytest                        # 250 tests, ~5s, no network calls
 ```
 
 Application source is under `src/`; `templates/`, `tests/`, and generated
@@ -33,7 +33,16 @@ Holdings - not a data provider), `indicators.py` (technical signals),
 `scoring.py` (fundamental analysis + recommendation scorecard),
 `benchmarks.py` (sector medians), `backtest.py` (historical replay, reuses
 scoring/indicators unmodified), `history.py`/`holdings.py`/`db.py` (SQLite
-persistence). `charts.py` only serializes data to JSON now - charts render
+persistence). The Holdings portfolio view (`app.build_portfolio_view`, shared
+by the routes and `scripts/analyze.py`) enriches holdings in a thread pool and
+feeds pure modules: `portfolio_analytics.py`, `data_quality.py`,
+`earnings_radar.py`, `label_reliability.py` (stored per-symbol backtests).
+`journal.py` (theses + timeline) and `digest.py` (snapshot of holdings and
+watchlist, diff against the last saved run, attention rules) sit on top of
+that view via `app.build_digest`; journal entries and theses are keyed by the
+analysis symbol, so a foreign listing's notes live on its US listing.
+A holding's `underlying_symbol` (its US listing) is what it is scored by;
+price and P&L stay on the held listing. `charts.py` only serializes data to JSON now - charts render
 client-side in `templates/index.html` via Lightweight Charts (CDN, pinned to
 v4.1.3; do not upgrade to v5 without checking its breaking API changes, and
 do not reintroduce server-side chart image rendering / matplotlib).
@@ -204,6 +213,17 @@ the port is refused, so tests of the failure path must shrink
 the explicit `EXCHANGE_SUFFIX_MAP`; unknown exchanges are reported as
 skipped rather than guessed (e.g. LSE is left out because Yahoo's `.L`
 quotes are in pence while IBKR's cost is in pounds).
+
+**15. Never call yfinance concurrently.** It shares one cookie/crumb per
+process; parallel calls (including `yf.download`) invalidate each other's
+crumb, Yahoo answers 401 "Invalid Crumb", and yfinance *silently* returns
+partial `info` (no sector, short name only) instead of raising - this
+changed holdings' ratings when Holdings enrichment was first parallelized.
+Every `YahooFinanceProvider` method is wrapped in `_crumb_serialized`; any
+new Yahoo-touching method needs it too. Verify with a real run and
+`grep -c 'Invalid Crumb'` on the log, not with mocked tests.
+`data_quality.check_fundamentals` flags `incomplete_market_data` as a
+backstop if it happens anyway.
 
 ## Conventions to follow
 
