@@ -10,7 +10,7 @@ import logging
 import os
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pandas as pd
 from flask import Flask, render_template, jsonify, request
@@ -31,6 +31,8 @@ from data_providers import get_provider, run_with_retries
 from data_quality import FUND_QUOTE_TYPES, check_fundamentals, check_listing, check_position, is_us_symbol
 import digest
 from earnings_radar import DEFAULT_WINDOW_DAYS, build_radar
+from estimates import summarize as summarize_estimates
+from filings import notable_filings
 from indicators import (
     build_technical_momentum_summary,
     calculate_technical_indicators,
@@ -39,10 +41,11 @@ from indicators import (
 from history import detect_rating_change, get_recommendation_history, record_recommendation
 from holdings import analysis_symbol, get_holdings, remove_holding, set_underlying, upsert_holding
 from ibkr_portfolio import IBKRConnectionError, sync_holdings_from_ibkr
+from insiders import summarize as summarize_insiders
 import journal
 from label_reliability import TrackRecordRefresh, get_track_records, is_fresh, track_record_for
-from performance import compute_holdings_performance
-from portfolio_analytics import fx_rates_to_base, summarize
+from performance import DEFAULT_BENCHMARK_SYMBOL, compute_holdings_performance
+from portfolio_analytics import correlation_risk, fx_rates_to_base, summarize
 from portfolio import get_portfolio_stocks, load_portfolio, save_portfolio
 from scoring import build_recommendation_scorecard, calculate_fundamental_analysis
 from storage import describe_age, load_stock_snapshot, save_stock_snapshot
@@ -65,7 +68,8 @@ earnings_cache = {}
 earnings_cache_updated = {}
 options_cache = {}
 options_cache_updated = {}
-
+analyst_cache = {}
+insider_cache = {}
 
 def load_live_stock_payload(symbol):
     """Fetch the live market and fundamental payload for a stock symbol."""
@@ -306,6 +310,51 @@ def _earnings_calendar(symbol):
     return earnings_data
 
 
+@app.route('/api/stock/<symbol>/analyst')
+def get_stock_analyst(symbol):
+    """Analyst consensus (EPS revisions, price targets) and insider buying/selling for a stock.
+
+    Secondary enrichment like the earnings route: failures come back as
+    unavailable fields, never as a 500.
+    """
+    if symbol not in get_portfolio_stocks():
+        return jsonify({'error': 'Stock not found in portfolio'}), 404
+    return jsonify({'symbol': symbol, 'estimates': _analyst_view(symbol),
+                    'insiders': _insider_activity(symbol)})
+
+
+def _analyst_view(symbol):
+    """Consensus summary (see estimates.summarize) through a 24h cache."""
+    cached = analyst_cache.get(symbol)
+    if cached and (datetime.now() - cached[1]).total_seconds() < EARNINGS_CACHE_SECONDS:
+        return cached[0]
+    try:
+        view = summarize_estimates(get_provider().get_analyst_view(symbol),
+                                   current_price=_listing_price(symbol))
+    except Exception as error:
+        LOGGER.warning("Failed to fetch analyst view for %s: %s", symbol, error)
+        return summarize_estimates({})
+    analyst_cache[symbol] = (view, datetime.now())
+    return view
+
+
+def _insider_activity(symbol, window_days=None):
+    """Open-market insider buys/sells from Form 4s (see insiders.summarize); None when unknown."""
+    window_days = window_days or digest.load_rules()['insider_lookback_days']
+    cached = insider_cache.get((symbol, window_days))
+    if cached and (datetime.now() - cached[1]).total_seconds() < CACHE_FRESH_SECONDS:
+        return cached[0]
+    since = (datetime.now() - timedelta(days=window_days)).date().isoformat()
+    try:
+        activity = summarize_insiders(get_provider().get_insider_filings(symbol, since=since),
+                                      window_days=window_days)
+    except Exception as error:
+        LOGGER.warning("Failed to read insider filings for %s: %s", symbol, error)
+        return None
+    insider_cache[(symbol, window_days)] = (activity, datetime.now())
+    return activity
+
+
 @app.route('/api/stock/<symbol>/options')
 def get_stock_put_options(symbol):
     """API endpoint for cash-secured put candidates (near-the-money,
@@ -480,6 +529,7 @@ HOLDINGS_ENRICH_WORKERS = 8
 # searched again until restart, since each search is a network round trip.
 _underlying_misses = set()
 fx_cache = {}
+benchmark_cache = {}
 radar_cache = {}
 track_record_refresh = TrackRecordRefresh()
 
@@ -611,7 +661,32 @@ def build_portfolio_view(record=True):
         enriched = list(pool.map(enrich, stored))
     summary = summarize(enriched, _fx_rates(h['currency'] for h in enriched))
     summary['missing_purchase_dates'] = sum(1 for h in stored if not h.get('purchase_date'))
+    summary['risk'] = _portfolio_risk(summary)
     return enriched, summary
+
+
+def _benchmark_closes():
+    cached = benchmark_cache.get(DEFAULT_BENCHMARK_SYMBOL)
+    if cached and (datetime.now() - cached[1]).total_seconds() < CACHE_FRESH_SECONDS:
+        return cached[0]
+    closes = get_provider().get_price_history(DEFAULT_BENCHMARK_SYMBOL, days=300)['Close']
+    benchmark_cache[DEFAULT_BENCHMARK_SYMBOL] = (closes, datetime.now())
+    return closes
+
+
+def _portfolio_risk(summary):
+    """Beta, volatility and correlated clusters of the companies held; None when unavailable."""
+    weights = {c['analysis_symbol']: c['weight'] for c in summary.get('companies', [])}
+    closes = {s: data_cache[s]['Close'] for s in weights
+              if s in data_cache and not data_cache[s].empty and 'Close' in data_cache[s]}
+    if not closes:
+        return None
+    try:
+        return correlation_risk(closes, weights, _benchmark_closes(),
+                                benchmark=DEFAULT_BENCHMARK_SYMBOL)
+    except Exception as error:
+        LOGGER.warning("Could not compute portfolio correlation risk: %s", error)
+        return None
 
 
 @app.route('/api/holdings', methods=['GET'])
@@ -736,6 +811,33 @@ def _watchlist_snapshot_row(symbol, track_records, record):
     )
 
 
+def _notable_filings(symbol, since):
+    """Notable SEC filings since an ISO date; None when the lookup failed (unknown, not 'none')."""
+    try:
+        return notable_filings(get_provider().get_recent_filings(symbol, since=since))
+    except Exception as error:
+        LOGGER.warning("Digest could not read SEC filings for %s: %s", symbol, error)
+        return None
+
+
+def _add_session_and_filing_data(rows, rules):
+    """Fill each row's daily moves (from the price history already fetched), notable filings,
+    consensus estimates and insider activity.
+
+    SEC data is read one symbol at a time to stay well inside SEC's
+    10-requests-per-second fair-access limit.
+    """
+    since = (datetime.now() - timedelta(days=rules['filing_lookback_days'])).date().isoformat()
+    for symbol, row in rows.items():
+        history = data_cache.get(symbol)
+        if history is not None and not history.empty and 'Close' in history:
+            row['daily_moves'] = digest.daily_moves(history['Close'])
+        if not row['is_fund']:
+            row['filings'] = _notable_filings(symbol, since)
+            row['estimates'] = digest.compact_estimates(_analyst_view(symbol))
+            row['insiders'] = _insider_activity(symbol, rules['insider_lookback_days'])
+
+
 def build_digest(save=False, include_watchlist=None):
     """Snapshot holdings and watchlist, compare with the last saved digest; shared by routes and the CLI.
 
@@ -781,6 +883,7 @@ def build_digest(save=False, include_watchlist=None):
                      for e in radar['upcoming'] if e.get('implied_move')}
 
     snapshot = digest.build_snapshot(holding_rows, watchlist_rows, summary)
+    _add_session_and_filing_data(snapshot['symbols'], rules)
     return digest.run(snapshot, journal.get_theses(), rules, implied_moves, save=save, errors=errors)
 
 

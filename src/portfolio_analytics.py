@@ -7,12 +7,19 @@ look-through position keyed by the analysis symbol.
 """
 
 import logging
+import math
 from collections import defaultdict
+
+import numpy as np
+import pandas as pd
 
 LOGGER = logging.getLogger(__name__)
 
 BASE_CURRENCY = 'USD'
 TOP_N = 5
+CORRELATION_SESSIONS = 120
+CLUSTER_CORRELATION = 0.6
+TRADING_DAYS = 252
 
 
 def fx_rates_to_base(currencies, provider):
@@ -141,4 +148,114 @@ def summarize(holdings, fx_rates):
             'company_count': len(company_rows),
         },
         'excluded': excluded,
+    }
+
+
+def _daily_closes(series):
+    series = series.dropna()
+    index = pd.DatetimeIndex(series.index)
+    if index.tz is not None:
+        index = index.tz_localize(None)
+    return pd.Series(series.to_numpy(dtype=float), index=index.normalize()).groupby(level=0).last()
+
+
+def _average_linkage_clusters(corr, threshold):
+    clusters = [[symbol] for symbol in corr.columns]
+
+    def linkage(a, b):
+        return float(corr.loc[a, b].to_numpy().mean())
+
+    while len(clusters) > 1:
+        best, pair = None, None
+        for i in range(len(clusters)):
+            for j in range(i + 1, len(clusters)):
+                value = linkage(clusters[i], clusters[j])
+                if best is None or value > best:
+                    best, pair = value, (i, j)
+        if best < threshold:
+            break
+        i, j = pair
+        clusters[i] = clusters[i] + clusters.pop(j)
+    return [sorted(c) for c in clusters if len(c) > 1]
+
+
+def correlation_risk(closes_by_symbol, weights, benchmark_closes, benchmark='SPY',
+                     sessions=CORRELATION_SESSIONS, threshold=CLUSTER_CORRELATION):
+    """Beta, volatility and groups of holdings that move together, from daily closes.
+
+    Sector labels miss that a memory maker, a PCB maker and an optics supplier
+    all trade as one AI-hardware bet; return correlation catches it. Clusters
+    use average linkage: groups merge while their mean pairwise correlation is
+    at least `threshold`. `risk_share` is the part of the portfolio's daily
+    variance a holding or cluster accounts for - a 20% weight of beta-3 stocks
+    can carry half the swings. Portfolio figures cover only holdings with
+    enough history, re-weighted to 100% (`covered_weight` says how much that is).
+    """
+    bench = _daily_closes(benchmark_closes)
+    frame = pd.DataFrame({s: _daily_closes(c) for s, c in closes_by_symbol.items() if s in weights})
+    # Foreign listings and funds trade on other holidays; align on the benchmark's sessions
+    frame = frame.reindex(bench.index).ffill(limit=3).tail(sessions + 1)
+    bench = bench.tail(sessions + 1)
+    returns = frame.pct_change(fill_method=None).iloc[1:]
+    bench_returns = bench.pct_change().iloc[1:]
+    enough = [s for s in returns.columns if returns[s].notna().sum() >= sessions * 0.8]
+    excluded = sorted(set(weights) - set(enough))
+    if not enough:
+        return {'benchmark': benchmark, 'sessions': len(bench_returns), 'covered_weight': 0.0,
+                'portfolio_beta': None, 'portfolio_volatility_pct': None, 'companies': [],
+                'clusters': [], 'top_pairs': [], 'excluded': excluded, 'threshold': threshold}
+    returns = returns[enough].fillna(0.0)
+    bench_variance = float(bench_returns.var())
+    annualize = math.sqrt(TRADING_DAYS)
+
+    companies = []
+    for symbol in enough:
+        beta = float(returns[symbol].cov(bench_returns) / bench_variance)
+        companies.append({
+            'symbol': symbol,
+            'weight': weights[symbol],
+            'beta': round(beta, 2),
+            'correlation_to_benchmark': round(float(returns[symbol].corr(bench_returns)), 2),
+            'volatility_pct': round(float(returns[symbol].std()) * annualize * 100, 1),
+        })
+    covered = sum(weights[s] for s in enough)
+    portfolio_returns = sum(returns[s] * (weights[s] / covered) for s in enough)
+    portfolio_variance = float(portfolio_returns.var())
+
+    def risk_share(members):
+        # Euler decomposition: each holding's share of portfolio variance is
+        # its weight times its covariance with the portfolio, over the variance
+        if not portfolio_variance:
+            return None
+        return round(sum(weights[s] / covered * float(returns[s].cov(portfolio_returns))
+                         for s in members) / portfolio_variance, 4)
+
+    for company in companies:
+        company['risk_share'] = risk_share([company['symbol']])
+
+    corr = returns.corr()
+    pairs = sorted(
+        ({'a': a, 'b': b, 'correlation': round(float(corr.loc[a, b]), 2)}
+         for i, a in enumerate(enough) for b in enough[i + 1:]),
+        key=lambda p: -p['correlation'])
+    clusters = sorted((
+        {
+            'members': members,
+            'weight': round(sum(weights[s] for s in members), 4),
+            'risk_share': risk_share(members),
+            'avg_correlation': round(float(
+                corr.loc[members, members].to_numpy()[np.triu_indices(len(members), 1)].mean()), 2),
+        } for members in _average_linkage_clusters(corr, threshold)), key=lambda c: -c['weight'])
+    return {
+        'benchmark': benchmark,
+        'sessions': len(bench_returns),
+        'covered_weight': round(covered, 4),
+        'portfolio_beta': round(float(portfolio_returns.cov(bench_returns) / bench_variance), 2),
+        'portfolio_volatility_pct': round(float(portfolio_returns.std()) * annualize * 100, 1),
+        'benchmark_volatility_pct': round(float(bench_returns.std()) * annualize * 100, 1),
+        'companies': sorted(companies, key=lambda c: -c['weight']),
+        'clusters': clusters,
+        'top_pairs': pairs[:TOP_N],
+        'excluded': excluded,
+        'threshold': threshold,
     }

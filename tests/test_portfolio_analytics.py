@@ -2,7 +2,7 @@ import unittest
 
 import pandas as pd
 
-from portfolio_analytics import fx_rates_to_base, summarize
+from portfolio_analytics import correlation_risk, fx_rates_to_base, summarize
 
 
 def holding(symbol, shares, cost, price, currency='USD', analysis=None, **extra):
@@ -90,6 +90,48 @@ class SummarizeTests(unittest.TestCase):
         summary = summarize([], {'USD': 1.0})
         self.assertEqual(summary['total_value'], 0.0)
         self.assertIsNone(summary['concentration'])
+
+
+def closes(returns, index):
+    prices = [100.0]
+    for r in returns:
+        prices.append(prices[-1] * (1 + r))
+    return pd.Series(prices, index=index)
+
+
+class CorrelationRiskTests(unittest.TestCase):
+    def test_beta_volatility_and_clusters(self):
+        days = pd.bdate_range('2026-06-01', periods=121)
+        market = [0.01 if i % 2 == 0 else -0.01 for i in range(120)]
+        # +1,+1,-1,-1: zero covariance with the alternating market over every 4 sessions
+        other = [0.01 if i % 4 < 2 else -0.01 for i in range(120)]
+        result = correlation_risk(
+            {'A': closes([2 * r for r in market], days),
+             'B': closes([2 * r for r in market], days),
+             'C': closes(other, days.tz_localize('America/New_York')),
+             'D': closes([0.01] * 29, days[-30:])},
+            {'A': 0.3, 'B': 0.2, 'C': 0.4, 'D': 0.1},
+            closes(market, days))
+
+        by_symbol = {c['symbol']: c for c in result['companies']}
+        self.assertEqual((by_symbol['A']['beta'], by_symbol['A']['correlation_to_benchmark']), (2.0, 1.0))
+        self.assertEqual((by_symbol['C']['beta'], by_symbol['C']['correlation_to_benchmark']), (0.0, 0.0))
+        # daily std 0.02 * sqrt(120/119) (sample std), annualized by sqrt(252)
+        self.assertEqual(by_symbol['A']['volatility_pct'], 31.9)
+        self.assertEqual(result['excluded'], ['D'])
+        self.assertEqual(result['covered_weight'], 0.9)
+        # (0.3 * 2 + 0.2 * 2 + 0.4 * 0) / 0.9 re-weighted to the covered 90%
+        self.assertEqual(result['portfolio_beta'], 1.11)
+        # portfolio = (market + 0.4 * other) / 0.9 with equal variances: A+B carry 1 / 1.16 of its variance
+        self.assertEqual(result['clusters'], [
+            {'members': ['A', 'B'], 'weight': 0.5, 'risk_share': 0.8621, 'avg_correlation': 1.0}])
+        self.assertEqual(by_symbol['C']['risk_share'], 0.1379)
+        self.assertEqual(result['top_pairs'][0], {'a': 'A', 'b': 'B', 'correlation': 1.0})
+
+    def test_no_history_means_no_figures(self):
+        days = pd.bdate_range('2026-06-01', periods=121)
+        result = correlation_risk({}, {'A': 1.0}, closes([0.01] * 120, days))
+        self.assertEqual((result['portfolio_beta'], result['clusters'], result['excluded']), (None, [], ['A']))
 
 
 if __name__ == '__main__':

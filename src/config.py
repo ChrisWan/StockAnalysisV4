@@ -10,16 +10,24 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PORTFOLIO_FILE = os.path.join(BASE_DIR, 'portfolio.json')
 SECTOR_BENCHMARKS_FILE = os.path.join(BASE_DIR, 'sector_benchmarks.json')
 STOCK_CACHE_DIR = os.path.join(BASE_DIR, 'cache', 'stocks')
+FORM4_CACHE_DIR = os.path.join(BASE_DIR, 'cache', 'form4')
 DB_FILE = os.path.join(BASE_DIR, 'analysis.db')
 DIGEST_RULES_FILE = os.path.join(BASE_DIR, 'digest_rules.json')
 
 # Digest thresholds; digest_rules.json at the repo root overrides any of them.
 DIGEST_RULES = {
     'score_change': 1.0,        # scorecard points (0-10) between runs
+    'label_min_score_change': 0.3,  # label flips on a smaller score move are marginal (one severity lower)
     'price_move_pct': 10.0,     # listing price change between runs
+    'day_move_pct': 7.0,        # single-session move since the last run
     'earnings_days': 7,         # flag reports this close
     'max_weight': 0.15,         # company share of the portfolio
     'drawdown_pct': 20.0,       # loss from cost basis
+    'filing_lookback_days': 120,  # SEC filings kept per symbol; deal filings in it raise an attention item
+    'estimate_change_pct': 5.0,   # EPS consensus move between runs / over 90 days
+    'insider_lookback_days': 90,  # window for open-market insider buys and sells (Form 4)
+    'max_cluster_weight': 0.25,   # combined weight of holdings whose prices move together
+    'max_cluster_risk_share': 0.40,  # ... or their share of the portfolio's daily swings (variance)
     'include_watchlist': True,
 }
 

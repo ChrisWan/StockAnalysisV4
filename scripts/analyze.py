@@ -74,6 +74,8 @@ def _score_one(symbol, profile, with_options):
         payload['earnings'] = stock_app.get_provider().get_earnings_calendar(symbol)
     except Exception as error:
         payload['earnings'] = {'error': str(error)}
+    payload['analyst'] = stock_app._analyst_view(symbol)
+    payload['insiders'] = stock_app._insider_activity(symbol)
 
     if with_options:
         current_price = result['fundamental_metrics'].get('current_price')

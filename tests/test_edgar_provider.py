@@ -1,3 +1,4 @@
+import tempfile
 import unittest
 from datetime import date, timedelta
 from unittest import mock
@@ -359,6 +360,77 @@ class EarningsReleaseDatesTests(unittest.TestCase):
         edgar.get_earnings_release_dates = mock.Mock(side_effect=LookupError('not US-listed'))
         provider = data_providers.CompositeProvider(edgar, market)
         self.assertEqual(provider.get_earnings_release_dates('NOVO-B.CO'), [])
+
+
+class RecentFilingsTests(unittest.TestCase):
+    def test_filings_since_a_date_newest_first(self):
+        provider = edgar_provider.EdgarFundamentalsProvider()
+        provider._ticker_map = {'LITE': 1633978}
+        submissions = {'filings': {'recent': {
+            'accessionNumber': ['a1', 'a2', 'a3', 'a4'],
+            'filingDate': ['2026-12-11', '2026-12-22', '2026-08-01', '2026-12-16'],
+            'form': ['425', 'DEFM14A', '8-K', '8-K'],
+            'items': ['', None, '1.01', '5.02,9.01'],
+        }}}
+        provider._get_json = lambda url: submissions
+
+        self.assertEqual(provider.get_recent_filings('LITE', since='2026-12-11'), [
+            {'accession': 'a2', 'form': 'DEFM14A', 'filed': '2026-12-22', 'items': ''},
+            {'accession': 'a4', 'form': '8-K', 'filed': '2026-12-16', 'items': '5.02,9.01'},
+            {'accession': 'a1', 'form': '425', 'filed': '2026-12-11', 'items': ''},
+        ])
+
+    def test_composite_falls_back_only_when_not_in_edgar(self):
+        market = FakeMarket()
+        market.get_recent_filings = lambda symbol, since=None: []
+        edgar = FakeEdgar()
+        edgar.get_recent_filings = mock.Mock(side_effect=LookupError('not US-listed'))
+        provider = data_providers.CompositeProvider(edgar, market)
+        self.assertEqual(provider.get_recent_filings('SAP.DE', since='2026-12-01'), [])
+
+        # a network failure must surface so the digest records "unknown", not "no filings"
+        edgar.get_recent_filings = mock.Mock(side_effect=ConnectionError('SEC down'))
+        with self.assertRaises(ConnectionError):
+            provider.get_recent_filings('LITE', since='2026-12-01')
+
+    def test_insider_filings_keep_only_form4s_about_the_company_and_cache_them(self):
+        provider = edgar_provider.EdgarFundamentalsProvider()
+        provider._ticker_map = {'BRK-B': 1067983}
+        submissions = {'filings': {'recent': {
+            'accessionNumber': ['0001-26-1', '0001-26-2', '0001-26-3', '0001-26-4'],
+            'filingDate': ['2026-12-10', '2026-12-11', '2026-12-12', '2026-08-01'],
+            'form': ['4', '4', '8-K', '4'],
+            'primaryDocument': ['xslF345X05/own.xml', 'xslF345X05/other.xml', 'k.htm', 'old.xml'],
+            'items': ['', '', '2.02', ''],
+        }}}
+        provider._get_json = lambda url: submissions
+
+        def form4(issuer_cik):
+            return (f'<ownershipDocument><issuer><issuerCik>{issuer_cik:010d}</issuerCik></issuer>'
+                    '<reportingOwner><reportingOwnerId><rptOwnerName>Buffett Warren</rptOwnerName>'
+                    '</reportingOwnerId></reportingOwner></ownershipDocument>')
+
+        # BRK-B's submissions also list its own Form 4s as the buyer of another company (issuer 1234)
+        documents = {'own.xml': form4(1067983), 'other.xml': form4(1234)}
+        fetched = []
+
+        def fetch(url):
+            fetched.append(url)
+            return documents[url.rsplit('/', 1)[1]]
+
+        provider._get_text_throttled = fetch
+        with tempfile.TemporaryDirectory() as cache_dir, \
+                mock.patch.object(edgar_provider.config, 'FORM4_CACHE_DIR', cache_dir):
+            filings = provider.get_insider_filings('BRK-B', since='2026-12-01')
+            again = provider.get_insider_filings('BRK-B', since='2026-12-01')
+
+        self.assertEqual([(f['accession'], f['owner'], f['filed']) for f in filings],
+                         [('0001-26-1', 'Buffett Warren', '2026-12-10')])
+        self.assertEqual(again, filings)
+        self.assertEqual(fetched, [
+            'https://www.sec.gov/Archives/edgar/data/1067983/0001261/own.xml',
+            'https://www.sec.gov/Archives/edgar/data/1067983/0001262/other.xml',
+        ])
 
 
 class AsOfFilteringTests(unittest.TestCase):

@@ -40,10 +40,29 @@ nothing new happened (e.g. the same drawdown reviewed last week) - say
   thesis, say so and judge only on the data.
 - Pull what the item needs, not everything:
   - label/score change, bearish label: `analyze.py score SYM` - which
-    component moved (sector alignment / growth / technical)?
+    component moved (sector alignment / growth / technical)? A label change
+    marked "Marginal" only crossed a threshold; mention it in one line
+    unless the thesis hinges on that label
   - track-record flip: `analyze.py track-records` for the verdict detail
   - earnings soon/reported: `analyze.py earnings-radar --days 14`, plus 1-2
     dated web sources for the actual results or expectations
+  - day move: find the cause in 1-2 dated web sources (results, guidance,
+    sector news); a sector-wide move needs one line, not one per symbol
+  - SEC filing / deal pending: read what the filing says (EDGAR filing index
+    for the accession number, or a dated news source). For a pending deal,
+    the deal terms - not the scorecard - set the price, so judge it on the
+    offer and the closing risk
+  - estimates revised / falling: `analyze.py score SYM` (`analyst` block) -
+    is it one period or both, how many analysts, and does a dated source
+    explain it (guidance cut, results)? Estimates are not in the scorecard,
+    so a cut can precede a label change
+  - insider buying: who bought (role), how much against their usual size,
+    and whether it is a cluster buy (`analyze.py score SYM`, `insiders`
+    block). Open-market buys are a stronger signal than sales, which are
+    often planned (10b5-1)
+  - correlated holdings: name the group, its weight and risk share; ask
+    whether the user means to hold that much of one bet - don't review each
+    member separately
   - drawdown: check the data-quality warnings first (a cost basis far above
     the price can be a split the broker did not adjust), then the news
 - Answer the one question that matters: **does this still fit the thesis /

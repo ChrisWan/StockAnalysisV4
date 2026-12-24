@@ -54,6 +54,14 @@ def run_with_retries(operation, description, attempts=3, delay_seconds=1.0):
     raise last_error
 
 
+def _float_or_none(value):
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return None if number != number else number
+
+
 class DataProvider(Protocol):
     """Interface every market data source must implement."""
 
@@ -102,6 +110,18 @@ class DataProvider(Protocol):
 
     def get_earnings_release_dates(self, symbol: str) -> list:
         """ISO dates of past earnings releases, oldest first ([] if unknown)."""
+        ...
+
+    def get_recent_filings(self, symbol: str, since: Optional[str] = None) -> list:
+        """Regulatory filings ({accession, form, filed, items}) since an ISO date, newest first ([] if unknown)."""
+        ...
+
+    def get_insider_filings(self, symbol: str, since: Optional[str] = None) -> list:
+        """Parsed insider reports (see insiders.parse_form4) filed since an ISO date ([] if unknown)."""
+        ...
+
+    def get_analyst_view(self, symbol: str) -> dict:
+        """Raw consensus data: eps_trend, eps_revisions (per period), price_targets, analysts, actions."""
         ...
 
     def get_implied_move(self, symbol: str, after_date: str) -> Optional[dict]:
@@ -420,6 +440,42 @@ class YahooFinanceProvider:
         return parse_earnings_calendar(calendar)
 
     @_crumb_serialized
+    def get_analyst_view(self, symbol):
+        ticker = yf.Ticker(symbol)
+
+        def records(frame):
+            if frame is None or getattr(frame, 'empty', True):
+                return {}
+            frame = frame.drop(columns=[c for c in ('currency',) if c in frame.columns])
+            return {str(period): {k: _float_or_none(v) for k, v in row.items()}
+                    for period, row in frame.iterrows()}
+
+        actions = []
+        try:
+            grades = ticker.upgrades_downgrades
+            if grades is not None and not grades.empty:
+                for when, row in grades.sort_index(ascending=False).head(20).iterrows():
+                    actions.append({
+                        'date': pd.Timestamp(when).date().isoformat(),
+                        'firm': row.get('Firm'),
+                        'action': row.get('Action'),
+                        'from_grade': row.get('FromGrade') or None,
+                        'to_grade': row.get('ToGrade') or None,
+                        'price_target': _float_or_none(row.get('currentPriceTarget')),
+                        'prior_price_target': _float_or_none(row.get('priorPriceTarget')),
+                    })
+        except Exception as error:
+            LOGGER.info("No analyst rating actions for %s: %s", symbol, error)
+        info = ticker.info or {}
+        return {
+            'eps_trend': records(ticker.eps_trend),
+            'eps_revisions': records(ticker.eps_revisions),
+            'price_targets': {k: _float_or_none(v) for k, v in (ticker.analyst_price_targets or {}).items()},
+            'analysts': info.get('numberOfAnalystOpinions'),
+            'actions': actions,
+        }
+
+    @_crumb_serialized
     def get_put_options(self, symbol, current_price=None):
         ticker = yf.Ticker(symbol)
         if current_price is None:
@@ -523,6 +579,12 @@ class YahooFinanceProvider:
     def get_earnings_release_dates(self, symbol):
         return []
 
+    def get_recent_filings(self, symbol, since=None):
+        return []
+
+    def get_insider_filings(self, symbol, since=None):
+        return []
+
     @_crumb_serialized
     def get_implied_move(self, symbol, after_date):
         ticker = yf.Ticker(symbol)
@@ -623,6 +685,23 @@ class CompositeProvider:
         except Exception as error:
             LOGGER.info("No EDGAR earnings release dates for %s (%s)", symbol, error)
             return self.market.get_earnings_release_dates(symbol)
+
+    def get_recent_filings(self, symbol, since=None):
+        try:
+            return self.edgar.get_recent_filings(symbol, since=since)
+        except LookupError as error:
+            LOGGER.info("No EDGAR filings for %s (%s)", symbol, error)
+            return self.market.get_recent_filings(symbol, since=since)
+
+    def get_insider_filings(self, symbol, since=None):
+        try:
+            return self.edgar.get_insider_filings(symbol, since=since)
+        except LookupError as error:
+            LOGGER.info("No EDGAR insider filings for %s (%s)", symbol, error)
+            return self.market.get_insider_filings(symbol, since=since)
+
+    def get_analyst_view(self, symbol):
+        return self.market.get_analyst_view(symbol)
 
     def get_fundamentals(self, symbol):
         try:

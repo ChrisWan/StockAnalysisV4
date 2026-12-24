@@ -9,7 +9,7 @@ use it. This file exists to save you from re-discovering things the hard way.
 ```bash
 uv sync                              # installs deps + pins Python 3.13 (see .python-version)
 uv run python src/app.py             # or: uv run --env-file .env python src/app.py
-uv run pytest                        # 250 tests, ~5s, no network calls
+uv run pytest                        # 276 tests, ~20s, no network calls
 ```
 
 Application source is under `src/`; `templates/`, `tests/`, and generated
@@ -36,7 +36,13 @@ scoring/indicators unmodified), `history.py`/`holdings.py`/`db.py` (SQLite
 persistence). The Holdings portfolio view (`app.build_portfolio_view`, shared
 by the routes and `scripts/analyze.py`) enriches holdings in a thread pool and
 feeds pure modules: `portfolio_analytics.py`, `data_quality.py`,
-`earnings_radar.py`, `label_reliability.py` (stored per-symbol backtests).
+`earnings_radar.py`, `label_reliability.py` (stored per-symbol backtests),
+`estimates.py` (consensus revisions/targets - shown, deliberately not
+scored: no point-in-time history to backtest it), `insiders.py` (Form 4
+parsing; `edgar_provider.get_insider_filings` caches parsed filings in
+`cache/form4/`). `portfolio_analytics.correlation_risk` adds beta, risk
+shares and correlated clusters from the price history already in
+`data_cache`.
 `journal.py` (theses + timeline) and `digest.py` (snapshot of holdings and
 watchlist, diff against the last saved run, attention rules) sit on top of
 that view via `app.build_digest`; journal entries and theses are keyed by the
@@ -248,3 +254,9 @@ backstop if it happens anyway.
 - Don't add new required paid/subscription dependencies. SEC EDGAR was
   chosen specifically over IBKR's fundamentals precisely because IBKR's
   `reqFundamentalData` now requires a paid research bundle.
+- Keep data tiers apart. Only point-in-time, backtestable data (EDGAR
+  fundamentals, price history) may feed the scorecard/label/backtest. Yahoo
+  analyst data may drive digest alerts only when it is compared within
+  its own history (EPS revisions per fiscal period); lagging or unverifiable
+  feeds (rating actions, price targets) are display-only. Don't fetch a
+  field nothing uses - it invites wiring it into the rating later.

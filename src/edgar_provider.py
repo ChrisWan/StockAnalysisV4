@@ -11,19 +11,28 @@ caller (set EDGAR_USER_AGENT, e.g. "MyApp you@example.com") and stay under
 memory per symbol.
 """
 
+import json
 import logging
 import os
 import threading
+import time
 from datetime import date, timedelta
 
 import requests
+
+import config
+from insiders import parse_form4
 
 LOGGER = logging.getLogger(__name__)
 
 TICKER_MAP_URL = 'https://www.sec.gov/files/company_tickers.json'
 COMPANY_FACTS_URL = 'https://data.sec.gov/api/xbrl/companyfacts/CIK{cik:010d}.json'
 SUBMISSIONS_URL = 'https://data.sec.gov/submissions/CIK{cik:010d}.json'
+ARCHIVE_URL = 'https://www.sec.gov/Archives/edgar/data/{cik}/{folder}/{document}'
 REQUEST_TIMEOUT = 30
+INSIDER_FORMS = ('4', '4/A')
+# SEC's fair-access limit is 10 requests/second per client
+MIN_REQUEST_INTERVAL_SECONDS = 0.12
 
 # XBRL concept names in preference order for each metric we compute.
 # 'Revenues' is the taxonomy's total; for brokers/banks the ASC 606
@@ -354,6 +363,8 @@ class EdgarFundamentalsProvider:
         self._ticker_map = None
         self._facts_cache = {}
         self._lock = threading.Lock()
+        self._throttle_lock = threading.Lock()
+        self._last_request = 0.0
 
     def _get_json(self, url):
         response = self._session.get(url, timeout=REQUEST_TIMEOUT)
@@ -385,16 +396,82 @@ class EdgarFundamentalsProvider:
             self._facts_cache[cik] = facts
         return facts
 
+    def _recent_submissions(self, symbol):
+        cik = self._cik_for_symbol(symbol)
+        if cik is None:
+            raise LookupError(f'{symbol!r} not found in SEC EDGAR (not US-listed?)')
+        return self._get_json(SUBMISSIONS_URL.format(cik=cik))['filings']['recent']
+
+    def get_recent_filings(self, symbol, since=None):
+        """Filings ({accession, form, filed, items}) filed on or after `since`, newest first."""
+        recent = self._recent_submissions(symbol)
+        filings = [
+            {'accession': accession, 'form': form, 'filed': filed, 'items': items or ''}
+            for accession, form, filed, items in zip(
+                recent['accessionNumber'], recent['form'], recent['filingDate'], recent['items'])
+            if since is None or filed >= since
+        ]
+        return sorted(filings, key=lambda f: f['filed'], reverse=True)
+
+    def _get_text_throttled(self, url):
+        with self._throttle_lock:
+            wait = self._last_request + MIN_REQUEST_INTERVAL_SECONDS - time.monotonic()
+            if wait > 0:
+                time.sleep(wait)
+            self._last_request = time.monotonic()
+        response = self._session.get(url, timeout=REQUEST_TIMEOUT)
+        response.raise_for_status()
+        return response.text
+
+    def _parsed_form4(self, cik, accession, document):
+        path = os.path.join(config.FORM4_CACHE_DIR, f'{accession}.json')
+        if os.path.exists(path):
+            with open(path, encoding='utf-8') as handle:
+                return json.load(handle)
+        url = ARCHIVE_URL.format(cik=cik, folder=accession.replace('-', ''),
+                                 document=os.path.basename(document))
+        try:
+            parsed = parse_form4(self._get_text_throttled(url))
+        except Exception as error:
+            LOGGER.warning("Could not read Form 4 %s: %s", accession, error)
+            return None
+        os.makedirs(config.FORM4_CACHE_DIR, exist_ok=True)
+        temporary = f'{path}.{threading.get_ident()}.tmp'
+        with open(temporary, 'w', encoding='utf-8') as handle:
+            json.dump(parsed, handle)
+        os.replace(temporary, path)
+        return parsed
+
+    def get_insider_filings(self, symbol, since=None):
+        """Parsed Form 4s about this company filed on or after `since`, newest first.
+
+        Filings are cached on disk by accession (they never change), so only
+        new ones are downloaded after the first run.
+        """
+        cik = self._cik_for_symbol(symbol)
+        if cik is None:
+            raise LookupError(f'{symbol!r} not found in SEC EDGAR (not US-listed?)')
+        recent = self._get_json(SUBMISSIONS_URL.format(cik=cik))['filings']['recent']
+        filings = []
+        for accession, form, filed, document in zip(
+                recent['accessionNumber'], recent['form'], recent['filingDate'],
+                recent['primaryDocument']):
+            if form not in INSIDER_FORMS or (since is not None and filed < since):
+                continue
+            parsed = self._parsed_form4(cik, accession, document)
+            # A company's submissions also list Form 4s it filed as an owner of another company's shares
+            if parsed is None or parsed['issuer_cik'] != cik:
+                continue
+            filings.append({**parsed, 'accession': accession, 'form': form, 'filed': filed})
+        return sorted(filings, key=lambda f: f['filed'], reverse=True)
+
     def get_earnings_release_dates(self, symbol):
         """Filing dates of 8-Ks with item 2.02 (results of operations), oldest first.
 
         Only covers domestic filers: foreign private issuers (TSM, NVO, ...)
         report on 6-K, which has no item code to tell results from other news.
         """
-        cik = self._cik_for_symbol(symbol)
-        if cik is None:
-            raise LookupError(f'{symbol!r} not found in SEC EDGAR (not US-listed?)')
-        recent = self._get_json(SUBMISSIONS_URL.format(cik=cik))['filings']['recent']
+        recent = self._recent_submissions(symbol)
         return sorted({
             filed for filed, form, items in zip(recent['filingDate'], recent['form'], recent['items'])
             if form == '8-K' and '2.02' in (items or '')

@@ -800,11 +800,24 @@ class StockAnalysisTests(unittest.TestCase):
                 raise RuntimeError('timeout')
             return aapl_row
 
+        notable = [{'accession': 'a1', 'form': '8-K', 'filed': '2026-12-16', 'category': 'agreement',
+                    'severity': 'medium', 'description': '8-K item 1.01 (material agreement)'}]
+        nvda_history = pd.DataFrame({'Close': [100.0, 108.0]},
+                                    index=pd.to_datetime(['2026-12-21', '2026-12-22']))
+        analyst = {'available': True, 'eps': {
+            '0q': {'label': 'current quarter', 'current': 1.0},
+            '+1y': {'label': 'next fiscal year', 'current': 5.0}}, 'target_mean': 250.0, 'analysts': 40}
+        insider_summary = {'buys': [], 'buy_value': 0.0, 'cluster_buy': False}
+
         with mock.patch.object(stock_app, 'build_portfolio_view', return_value=(holdings, summary)), \
                 mock.patch.object(stock_app, '_earnings_calendar', return_value={'next_earnings_date': None}), \
                 mock.patch.object(stock_app, 'build_radar', return_value={'upcoming': []}), \
                 mock.patch.object(stock_app, 'get_portfolio_stocks', return_value=['NVD.DE', 'AAPL', 'BAD']), \
                 mock.patch.object(stock_app, '_watchlist_snapshot_row', side_effect=watch_row), \
+                mock.patch.object(stock_app, '_notable_filings', return_value=notable) as filings_mock, \
+                mock.patch.object(stock_app, '_analyst_view', return_value=analyst), \
+                mock.patch.object(stock_app, '_insider_activity', return_value=insider_summary), \
+                mock.patch.dict(stock_app.data_cache, {'NVDA': nvda_history}), \
                 mock.patch.object(stock_app.digest, 'load_rules', return_value=dict(config.DIGEST_RULES)):
             result = stock_app.build_digest(save=True)
 
@@ -812,6 +825,14 @@ class StockAnalysisTests(unittest.TestCase):
         self.assertEqual(sorted(snapshot), ['AAPL', 'NVDA'])
         self.assertTrue(snapshot['NVDA']['held'] and snapshot['NVDA']['watched'])
         self.assertEqual(snapshot['NVDA']['prices'], {'NVD.DE': 150.0})
+        self.assertEqual(snapshot['NVDA']['daily_moves'], {'2026-12-22': 8.0})
+        self.assertIsNone(snapshot['AAPL']['daily_moves'])
+        self.assertEqual(snapshot['NVDA']['filings'], notable)
+        self.assertEqual(snapshot['NVDA']['estimates'], {
+            'eps': {'+1y': {'label': 'next fiscal year', 'current': 5.0}},
+            'target_mean': 250.0, 'analysts': 40})
+        self.assertEqual(snapshot['NVDA']['insiders'], insider_summary)
+        self.assertEqual(sorted(call.args[0] for call in filings_mock.call_args_list), ['AAPL', 'NVDA'])
         self.assertEqual(result['errors'], [{'symbol': 'BAD', 'error': 'timeout'}])
         self.assertEqual(result['run_id'], 1)
 

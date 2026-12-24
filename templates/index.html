@@ -1121,6 +1121,16 @@
                             </div>
                         </div>
 
+                        <div class="row mb-4" id="analystCard" style="display: none;">
+                            <div class="col-12">
+                                <div class="metric-card analysis-section">
+                                    <h4><i class="fas fa-user-tie"></i> Analysts &amp; Insiders</h4>
+                                    <p class="section-caption">Consensus EPS revisions, price targets and open-market insider trades (SEC Form 4). Shown next to the scorecard, not scored.</p>
+                                    <div id="analystContent" class="insight-grid mt-3"></div>
+                                </div>
+                            </div>
+                        </div>
+
                         <!-- Fundamental Analysis Section -->
                         <div class="row">
                             <div class="col-md-12">
@@ -1744,6 +1754,8 @@
                 document.getElementById('stockTitle').textContent = '';
                 document.getElementById('stockInfo').textContent = '';
                 document.getElementById('earningsChip').style.display = 'none';
+                document.getElementById('analystCard').style.display = 'none';
+                document.getElementById('analystContent').innerHTML = '';
                 scorecardProfileSummary.textContent = `Profile: ${formatProfileLabel(scoringProfileSelect.value)}`;
                 document.getElementById('sectorComparison').style.display = 'none';
                 document.getElementById('growthAnalysis').style.display = 'none';
@@ -1772,6 +1784,7 @@
                         displayStockData(data);
                         loadChart(stock);
                         loadEarnings(stock);
+                        loadAnalyst(stock);
                         loadingSpinner.style.display = 'none';
                         stockAnalysis.style.display = 'block';
                     })
@@ -1816,6 +1829,73 @@
                     .catch(error => {
                         console.error('Error loading earnings calendar:', error);
                     });
+            }
+
+            function loadAnalyst(stock) {
+                // Non-blocking like loadEarnings; the card stays hidden when nothing is known.
+                const card = document.getElementById('analystCard');
+                const content = document.getElementById('analystContent');
+                fetchJson(`/api/stock/${stock}/analyst`)
+                    .then(data => {
+                        const html = renderAnalystCards(data.estimates, data.insiders);
+                        if (!html) {
+                            return;
+                        }
+                        content.innerHTML = html;
+                        card.style.display = 'block';
+                    })
+                    .catch(error => {
+                        console.error('Error loading analyst view:', error);
+                    });
+            }
+
+            function renderAnalystCards(estimates, insiders) {
+                let html = '';
+                if (estimates && estimates.available) {
+                    const trendClass = { rising: 'text-success', falling: 'text-danger' }[estimates.revision_trend] || '';
+                    const rows = ['0y', '+1y'].filter(p => estimates.eps[p]).map(p => {
+                        const e = estimates.eps[p];
+                        const counts = e.up_30d !== null || e.down_30d !== null
+                            ? ` &middot; ${e.up_30d || 0} up / ${e.down_30d || 0} down (30d)` : '';
+                        return `<div class="listing-note">${escapeHtml(e.label)}: ${e.current.toFixed(2)} ` +
+                               `(${signedPct(e.change_30d_pct)} 30d, ${signedPct(e.change_90d_pct)} 90d)${counts}</div>`;
+                    }).join('');
+                    if (estimates.revision_trend) {
+                        html += `<div class="insight-card"><h6>EPS revisions</h6>` +
+                                `<div class="insight-card-value ${trendClass}">${escapeHtml(estimates.revision_trend)}</div>` +
+                                `<small class="text-muted">${escapeHtml(estimates.revision_basis)}</small>${rows}</div>`;
+                    }
+                    if (estimates.target_mean) {
+                        const upsideClass = estimates.target_upside_pct >= 0 ? 'text-success' : 'text-danger';
+                        html += `<div class="insight-card"><h6>Mean price target</h6>` +
+                                `<div class="insight-card-value">${formatMoney(estimates.target_mean)}</div>` +
+                                `<small class="${upsideClass}">${signedPct(estimates.target_upside_pct)} vs price</small>` +
+                                `<div class="listing-note">range ${formatMoney(estimates.target_low)} - ${formatMoney(estimates.target_high)}` +
+                                `${estimates.analysts ? ` &middot; ${estimates.analysts} analysts` : ''}</div></div>`;
+                    }
+                    if (estimates.recent_actions.length) {
+                        const verbs = { up: 'upgrade', down: 'downgrade', main: 'maintains', init: 'initiates', reit: 'reiterates' };
+                        const actions = estimates.recent_actions.slice(0, 5).map(a =>
+                            `<div class="listing-note">${a.date} ${escapeHtml(a.firm)}: ${escapeHtml(verbs[a.action] || a.action)} ` +
+                            `${escapeHtml(a.to_grade || '')}${a.price_target ? ` (PT ${formatMoney(a.price_target)})` : ''}</div>`).join('');
+                        html += `<div class="insight-card"><h6>Rating actions (90d)</h6>${actions}` +
+                                `<small class="text-muted">Yahoo's feed can lag by weeks.</small></div>`;
+                    }
+                }
+                if (insiders) {
+                    const sold = insiders.sale_value + insiders.planned_sale_value;
+                    const buyLine = insiders.buys.length
+                        ? `${formatMoney(insiders.buy_value)} bought by ${insiders.buyers.length} insider(s)`
+                        : 'No open-market buys';
+                    const buyers = insiders.buys.slice(0, 4).map(b =>
+                        `<div class="listing-note">${b.date} ${escapeHtml(b.owner)}${b.role ? ` (${escapeHtml(b.role)})` : ''}: ${formatMoney(b.value)}</div>`).join('');
+                    html += `<div class="insight-card"><h6>Insiders (${insiders.window_days}d)</h6>` +
+                            `<div class="insight-card-value ${insiders.cluster_buy ? 'text-success' : ''}">${insiders.cluster_buy ? 'Cluster buy' : buyLine}</div>` +
+                            `${insiders.cluster_buy ? `<small class="text-muted">${buyLine}</small>` : ''}${buyers}` +
+                            `<div class="listing-note">Sold: ${formatMoney(sold)} by ${insiders.sellers} insider(s)` +
+                            `${insiders.planned_sale_value ? `, ${formatMoney(insiders.planned_sale_value)} under 10b5-1 plans` : ''}</div></div>`;
+                }
+                return html;
             }
 
             // Interactive charts (Lightweight Charts). Instances are created once
@@ -2659,6 +2739,30 @@
             return html + '</div></div>';
         }
 
+        function renderRiskCards(risk) {
+            if (!risk || risk.portfolio_beta === null || risk.portfolio_beta === undefined) {
+                return '';
+            }
+            let html = '<div class="insight-grid mb-3">';
+            html += `<div class="insight-card"><h6>Beta vs ${escapeHtml(risk.benchmark)}</h6><div class="insight-card-value">${risk.portfolio_beta.toFixed(2)}</div>` +
+                    `<small class="text-muted">Last ${risk.sessions} sessions, ${formatPct(risk.covered_weight)} of the portfolio covered</small></div>`;
+            html += `<div class="insight-card"><h6>Volatility (annualized)</h6><div class="insight-card-value">${risk.portfolio_volatility_pct.toFixed(1)}%</div>` +
+                    `<small class="text-muted">${escapeHtml(risk.benchmark)}: ${risk.benchmark_volatility_pct.toFixed(1)}%</small></div>`;
+            const drivers = [...risk.companies].sort((a, b) => b.risk_share - a.risk_share).slice(0, 5);
+            html += '<div class="insight-card"><h6>Largest risk contributors</h6>' + drivers.map(c =>
+                `<div class="listing-note"><strong>${escapeHtml(c.symbol)}</strong>: ${formatPct(c.risk_share)} of risk at ${formatPct(c.weight)} weight, beta ${c.beta.toFixed(2)}</div>`).join('') +
+                '<small class="text-muted">Share of portfolio variance (sums to 100%)</small></div>';
+            html += `<div class="insight-card"><h6>Moving together (corr &ge; ${risk.threshold})</h6>`;
+            html += risk.clusters.length
+                ? risk.clusters.map(c => `<div class="listing-note"><strong>${c.members.map(escapeHtml).join(', ')}</strong>: ` +
+                    `${formatPct(c.weight)} weight, ${formatPct(c.risk_share)} of risk, avg corr ${c.avg_correlation.toFixed(2)}</div>`).join('')
+                : '<div class="listing-note">No strongly correlated groups.</div>';
+            if (risk.excluded && risk.excluded.length) {
+                html += `<small class="text-muted">Not enough history: ${risk.excluded.map(e => escapeHtml(e.symbol || e)).join(', ')}</small>`;
+            }
+            return html + '</div></div>';
+        }
+
         function renderPortfolioOverview(analytics, holdingsList) {
             const container = document.getElementById('portfolioOverview');
             if (!analytics || !analytics.total_value) {
@@ -2689,6 +2793,7 @@
             html += renderExposure('Current rating', analytics.exposures.rating, 6);
             html += renderExposure('Currency', analytics.exposures.currency, 4);
             html += '</div>';
+            html += renderRiskCards(analytics.risk);
 
             const flagged = holdingsList
                 .map(h => ({ symbol: h.symbol, warnings: (h.warnings || []).filter(w => w.severity !== 'info') }))
@@ -2783,7 +2888,10 @@
             warning_resolved: 'Warning cleared', track_verdict_change: 'Track record',
             earnings_reported: 'Reported', added: 'Added', removed: 'Removed', earnings_soon: 'Earnings',
             overweight: 'Weight', drawdown: 'Drawdown', bearish_label: 'Bearish label',
-            review_due: 'Review due', missing_theses: 'No thesis',
+            review_due: 'Review due', missing_theses: 'No thesis', day_move: 'Day move',
+            filing_new: 'SEC filing', pending_deal: 'Deal pending',
+            estimates_change: 'Estimates revised', insider_buy: 'Insider buying',
+            estimates_falling: 'Estimates falling', correlated_cluster: 'Correlated holdings',
         };
 
         function formatTimestamp(value) {
